@@ -52,6 +52,8 @@ _PUSH_LOCK = threading.Lock()
 _PUSH_PENDING = {}
 _PUSH_EVENT = threading.Event()
 _PUSH_THREAD = None
+_NOTES_CACHE = {}
+_NOTES_TTL = 300
 _PREFETCH_QUEUE_LOCK = threading.Lock()
 _PREFETCH_PENDING = []
 _PREFETCH_EVENT = threading.Event()
@@ -1054,6 +1056,274 @@ def _clamp_page_size(value, default=None):
         return clamp_size(int(value))
     except (TypeError, ValueError):
         raise ToolError("page_size 需要是整数")
+
+
+def _get_json(path, referer):
+    text = _http("GET", path, referer=referer)
+    data = _maybe_session_error(text)
+    if not isinstance(data, dict):
+        raise ToolError("微信读书接口返回内容不是 JSON")
+    if data.get("errCode") not in (None, 0):
+        raise ToolError("微信读书接口失败：%s" % (data.get("errMsg") or data.get("errCode")))
+    return data
+
+
+def _cookie_vid():
+    for part in _cookie().split(";"):
+        key, _sep, value = part.strip().partition("=")
+        if key == "wr_vid" and value:
+            return value
+    return ""
+
+
+def search_book(book, query, limit=10, max_idx=0):
+    reader = get_reader(book)
+    info = reader.get("bookInfo") or {}
+    bid = str(info.get("bookId") or book.get("bookId") or "")
+    ref = BASE + "/web/reader/" + reader["path"]
+    try:
+        limit_n = max(1, min(20, int(limit)))
+    except (TypeError, ValueError):
+        raise ToolError("limit 需要是整数")
+    try:
+        max_n = max(0, int(max_idx))
+    except (TypeError, ValueError):
+        raise ToolError("max_idx 需要是整数")
+    qs = urllib.parse.urlencode({
+        "bookId": bid,
+        "keyword": query,
+        "maxIdx": max_n,
+        "count": limit_n,
+        "fragmentSize": 150,
+        "onlyCount": 0,
+    })
+    data = _with_session_retry(lambda: _get_json("/web/book/search?" + qs, ref))
+    result = data.get("result") or []
+    has_more = bool(data.get("hasMore"))
+    chapters = reader.get("chapters") or []
+    uid_to_idx = {str(c.get("chapterUid")): i for i, c in enumerate(chapters)}
+    hits = []
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        uid = item.get("chapterUid")
+        idx = uid_to_idx.get(str(uid))
+        title = (chapters[idx].get("title") or "") if idx is not None else ""
+        abstract = re.sub(r"\s+", " ", item.get("abstract") or "").strip()
+        hits.append({
+            "chapterUid": uid,
+            "idx": idx,
+            "title": title,
+            "abstract": abstract,
+            "searchIdx": item.get("searchIdx"),
+        })
+    return reader, hits, has_more
+
+
+def tool_weread_search(args):
+    book = resolve_book(str(args.get("book") or ""))
+    query = str(args.get("query") or args.get("keyword") or "").strip()
+    if not query:
+        raise ToolError("缺少 query 参数（要搜索的关键词）")
+    limit = args.get("limit") if args.get("limit") not in (None, "") else 10
+    max_idx = args.get("max_idx") if args.get("max_idx") not in (None, "") else 0
+    reader, hits, has_more = search_book(book, query, limit, max_idx)
+    title = _book_title(reader, book)
+    if not hits:
+        return "在《%s》中没有找到“%s”。可以换个关键词，或用 weread_toc 按章节标题搜索。" % (title, query)
+    lines = ["在《%s》中搜索“%s”（显示 %d 处%s）：" % (title, query, len(hits), "，还有更多" if has_more else "")]
+    for i, hit in enumerate(hits, 1):
+        if hit["idx"] is not None:
+            loc = "第 %d 章 %s" % (hit["idx"] + 1, hit["title"])
+        else:
+            loc = "chapterUid %s" % hit["chapterUid"]
+        lines.append("%d. %s：%s" % (i, loc, hit["abstract"] or "（无摘要）"))
+    if has_more:
+        last = hits[-1].get("searchIdx")
+        next_idx = last if last is not None else int(max_idx or 0) + len(hits)
+        lines.append(
+            "……还有更多，用 weread_search(book=..., query=..., max_idx=%s) 继续。" % next_idx
+        )
+    lines.append("用 weread_goto_chapter(book=..., chapter=目录序号) 可跳到对应章节。")
+    return "\n".join(lines)
+
+
+def _normalize_note_text(text):
+    text = re.sub(r"[\u200b\u3000\r\n\t]+", " ", text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _clip_text(text, limit=200):
+    text = _normalize_note_text(text)
+    if len(text) > limit:
+        return text[:limit] + "…"
+    return text
+
+
+def _fetch_notes_data(book, reader):
+    bid = str((reader.get("bookInfo") or {}).get("bookId") or book.get("bookId") or "")
+    now = time.time()
+    cached = _NOTES_CACHE.get(bid)
+    if cached and now - cached["ts"] < _NOTES_TTL:
+        return cached["data"]
+    ref = BASE + "/web/reader/" + reader["path"]
+    mark_data = _with_session_retry(
+        lambda: _get_json("/web/book/bookmarklist?bookId=" + urllib.parse.quote(bid), ref)
+    )
+    highlights = []
+    bookmarks = []
+    for item in mark_data.get("updated") or []:
+        if not isinstance(item, dict):
+            continue
+        rec = {
+            "chapterUid": item.get("chapterUid"),
+            "chapterIdx": item.get("chapterIdx"),
+            "chapterName": item.get("chapterName") or "",
+            "text": item.get("markText") or "",
+            "context": item.get("contextAbstract") or "",
+            "range": item.get("range") or "",
+            "createTime": item.get("createTime") or 0,
+        }
+        if item.get("type") == 0:
+            bookmarks.append(rec)
+        else:
+            highlights.append(rec)
+    thoughts = []
+    vid = _cookie_vid()
+    if vid:
+        try:
+            qs = urllib.parse.urlencode({
+                "bookId": bid,
+                "listType": 11,
+                "maxIdx": 0,
+                "count": 100,
+                "listMode": 2,
+                "synckey": 0,
+                "userVid": vid,
+                "mine": 1,
+            })
+            rv_data = _with_session_retry(
+                lambda: _get_json("/web/review/list?" + qs, ref)
+            )
+            for outer in rv_data.get("reviews") or []:
+                rv = outer.get("review") if isinstance(outer, dict) else None
+                if not isinstance(rv, dict):
+                    continue
+                content = (rv.get("content") or rv.get("title") or "").strip()
+                pencil = rv.get("pencilNote") or {}
+                if not content and isinstance(pencil, dict) and (
+                    pencil.get("imageUrl") or pencil.get("drawingUrl") or pencil.get("doddleDrawingUrl")
+                ):
+                    content = "（手绘/图片想法）"
+                if not content:
+                    content = "（无文字想法）"
+                thoughts.append({
+                    "chapterUid": rv.get("chapterUid"),
+                    "chapterIdx": rv.get("chapterIdx"),
+                    "chapterName": rv.get("chapterName") or rv.get("chapterTitle") or "",
+                    "text": content,
+                    "context": rv.get("contextAbstract") or rv.get("abstract") or "",
+                    "createTime": rv.get("createTime") or 0,
+                })
+        except Exception:
+            thoughts = []
+    highlights.sort(key=lambda x: (int(x.get("chapterIdx") or 0), str(x.get("range") or "")))
+    bookmarks.sort(key=lambda x: (int(x.get("chapterIdx") or 0), str(x.get("range") or "")))
+    thoughts.sort(key=lambda x: -int(x.get("createTime") or 0))
+    data = {"highlights": highlights, "bookmarks": bookmarks, "thoughts": thoughts}
+    _NOTES_CACHE[bid] = {"ts": now, "data": data}
+    return data
+
+
+def tool_weread_notes(args):
+    book = resolve_book(str(args.get("book") or ""))
+    reader = get_reader(book)
+    data = _fetch_notes_data(book, reader)
+    kind = str(args.get("kind") or "all").strip().lower()
+    kind_map = {
+        "all": "all", "全部": "all",
+        "highlights": "highlights", "highlight": "highlights", "划线": "highlights",
+        "bookmarks": "bookmarks", "bookmark": "bookmarks", "书签": "bookmarks",
+        "thoughts": "thoughts", "thought": "thoughts", "想法": "thoughts",
+    }
+    if kind not in kind_map:
+        raise ToolError("kind 只能是 all / highlights / bookmarks / thoughts")
+    kind_key = kind_map[kind]
+    query = str(args.get("query") or "").strip().lower()
+    try:
+        limit = max(1, min(200, int(args.get("limit") or 40)))
+    except (TypeError, ValueError):
+        raise ToolError("limit 需要是整数")
+    title = _book_title(reader, book)
+    counts = {
+        "highlights": len(data["highlights"]),
+        "bookmarks": len(data["bookmarks"]),
+        "thoughts": len(data["thoughts"]),
+    }
+    lines = [
+        "《%s》笔记：划线 %d · 书签 %d · 想法 %d"
+        % (title, counts["highlights"], counts["bookmarks"], counts["thoughts"])
+    ]
+
+    def matches(rec):
+        if not query:
+            return True
+        hay = " ".join([rec.get("text") or "", rec.get("context") or "", rec.get("chapterName") or ""]).lower()
+        return query in hay
+
+    sections = []
+    if kind_key in ("all", "highlights"):
+        sections.append(("划线", "highlights", [x for x in data["highlights"] if matches(x)]))
+    if kind_key in ("all", "thoughts"):
+        sections.append(("想法", "thoughts", [x for x in data["thoughts"] if matches(x)]))
+    if kind_key in ("all", "bookmarks"):
+        sections.append(("书签", "bookmarks", [x for x in data["bookmarks"] if matches(x)]))
+    total_matched = sum(len(items) for _label, _k, items in sections)
+    if total_matched == 0:
+        lines.append("没有找到相关笔记%s。" % ("（关键词“%s”）" % args.get("query") if query else ""))
+        return "\n".join(lines)
+    shown = 0
+    for label, key, items in sections:
+        if not items:
+            continue
+        lines.append("")
+        lines.append("— %s（%d）—" % (label, len(items)))
+        for rec in items:
+            if shown >= limit:
+                break
+            loc = ""
+            idx = rec.get("chapterIdx")
+            if idx:
+                loc = "第 %s 章 %s" % (idx, rec.get("chapterName") or "")
+            elif rec.get("chapterName"):
+                loc = rec.get("chapterName")
+            if key == "highlights":
+                text = _clip_text(rec.get("text"), 220)
+                lines.append("- %s：%s" % (loc, text) if loc else "- " + text)
+            elif key == "bookmarks":
+                text = _clip_text(rec.get("text"), 120)
+                lines.append("- %s（书签）：%s" % (loc, text) if loc else "- （书签）：" + text)
+            else:
+                ct = int(rec.get("createTime") or 0)
+                date = time.strftime("%Y-%m-%d", time.localtime(ct)) if ct else ""
+                text = _clip_text(rec.get("text"), 220)
+                context = _clip_text(rec.get("context"), 80)
+                line = "- "
+                if date:
+                    line += "[" + date + "] "
+                if loc:
+                    line += loc + "："
+                line += text
+                if context:
+                    line += "（出处：%s）" % context
+                lines.append(line)
+            shown += 1
+        if shown >= limit:
+            break
+    if total_matched > shown:
+        lines.append("")
+        lines.append("……还有 %d 条未显示，可用 kind / query 筛选或调大 limit。" % (total_matched - shown))
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------

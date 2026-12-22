@@ -30,7 +30,8 @@ INSTRUCTIONS = (
     "正文原样展示在聊天里（保留书眉、分隔线和换行），不要总结、翻译、改写或省略；"
     "用户说“下一页/继续”就调用 read_page 或 weread_read_page(direction=\"next\")，"
     "说“上一页”用 direction=\"prev\"，说“第 N 页”用 page=N（页码从 1 开始）。"
-    "不确定书名时先用 list_books（本地）或 weread_books（微信读书书架）；"
+    "用户说“我的书架/最近在读”时用 unified_shelf（本地 + 微信读书合并）；"
+    "找微信读书里的句子用 weread_search，查看划线和想法用 weread_notes；"
     "不要在回复中输出 Cookie。"
 )
 
@@ -337,6 +338,99 @@ def tool_search_book(args):
     return head + "\n" + "\n".join(lines) + "\n用 read_page(book=..., page=页码) 查看对应页全文。"
 
 
+def tool_unified_shelf(args):
+    query = str(args.get("query") or "").strip().lower()
+    source = str(args.get("source") or "all").strip().lower()
+    if source in ("本地", "local"):
+        source = "local"
+    elif source in ("微信", "微信读书", "weread"):
+        source = "weread"
+    elif source in ("全部", "all", ""):
+        source = "all"
+    else:
+        raise ToolError("source 只能是 all / local / weread")
+    limit = opt_int(args, "limit") or 80
+    limit = max(1, min(200, limit))
+    rows = []
+    notes = []
+    local_count = 0
+    weread_count = 0
+    if source in ("all", "local"):
+        for b in library.scan_books():
+            meta = library.get_meta(b)
+            hay = " ".join([meta["title"], meta["author"], b["name"]]).lower()
+            if query and query not in hay:
+                continue
+            local_count += 1
+            prog = library.STORE.data.get("progress", {}).get(b["id"])
+            if prog:
+                sort_ts = int(prog.get("updated_at") or 0)
+                status = "上次读到第 %s 页" % prog.get("page", 1)
+                if sort_ts:
+                    status += " · " + time.strftime("%Y-%m-%d %H:%M", time.localtime(sort_ts))
+            else:
+                sort_ts = 0
+                status = "未读"
+            author_txt = " · %s" % meta["author"] if meta["author"] else ""
+            rows.append((
+                sort_ts,
+                "[本地:%s] 《%s》%s · %s · %s\n    %s"
+                % (
+                    b["id"], meta["title"], author_txt,
+                    library.fmt_display(b["format"]), status, b["path"],
+                ),
+            ))
+    if source in ("all", "weread"):
+        try:
+            wbooks, wprog = weread.get_shelf()
+            for b in wbooks:
+                title = b.get("title") or ""
+                author = b.get("author") or ""
+                hay = " ".join([title, author, str(b.get("bookId") or "")]).lower()
+                if query and query not in hay:
+                    continue
+                weread_count += 1
+                p = wprog.get(b.get("bookId")) or {}
+                pct = p.get("progress")
+                rt = int(p.get("readUpdateTime") or 0)
+                if pct is None:
+                    status = ""
+                elif pct >= 100:
+                    status = "已读完"
+                elif pct > 0:
+                    status = "已读 %d%%" % int(pct)
+                else:
+                    status = "未读"
+                if rt:
+                    status += (" · " if status else "") + time.strftime("%Y-%m-%d %H:%M", time.localtime(rt))
+                author_txt = " · %s" % author if author else ""
+                rows.append((
+                    rt,
+                    "[微信:%s] 《%s》%s · %s · %s"
+                    % (
+                        b.get("bookId"), title, author_txt,
+                        (b.get("format") or "").upper(), status,
+                    ),
+                ))
+        except Exception as exc:
+            notes.append("（微信读书书架暂不可用：%s）" % exc)
+    rows.sort(key=lambda x: (-x[0], x[1]))
+    header = "统一书架：本地 %d 本 · 微信读书 %d 本（共 %d 本，按最近阅读排序）" % (
+        local_count, weread_count, len(rows)
+    )
+    if query:
+        header += "（筛选关键词“%s”）" % args.get("query")
+    if notes:
+        header += "\n" + "\n".join(notes)
+    if not rows:
+        return header + "\n没有找到书籍。"
+    lines = [header, ""] + [r[1] for r in rows[:limit]]
+    if len(rows) > limit:
+        lines.append("……还有 %d 本未显示，可用 query 筛选或调大 limit。" % (len(rows) - limit))
+    lines.append("打开方式：本地书用 open_book(book=\"本地编号或书名\")；微信读书用 weread_open_book(book=\"微信编号或书名\")。")
+    return "\n".join(lines)
+
+
 TOOLS = [
     {
         "name": "list_books",
@@ -526,6 +620,60 @@ TOOLS = [
         },
     },
     {
+        "name": "unified_shelf",
+        "description": (
+            "统一书架：把本地电子书和微信读书书架合并成一个列表，按最近阅读时间排序，"
+            "返回来源（本地/微信）、编号、书名、作者、格式和阅读进度。"
+            "source 可选 all/local/weread，query 按书名/作者筛选，limit 默认 80。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "可选，按书名/作者关键词筛选"},
+                "source": {"type": "string", "description": "可选：all / local / weread，默认 all"},
+                "limit": {"type": "integer", "description": "可选，最多返回几本（默认 80，最大 200）"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_search",
+        "description": (
+            "在微信读书某本书的正文里全文搜索关键词，返回命中的章节序号、章节标题和摘要片段。"
+            "可用 max_idx 翻页（用上次结果末尾提示的 max_idx）；跳到某章用 weread_goto_chapter。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "query": {"type": "string", "description": "要搜索的关键词"},
+                "limit": {"type": "integer", "description": "可选，最多返回几处（默认 10，最大 20）"},
+                "max_idx": {"type": "integer", "description": "可选，翻页游标（上次结果末尾给出）"},
+            },
+            "required": ["book", "query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_notes",
+        "description": (
+            "查看微信读书某本书的笔记：划线、书签和自己的想法，返回章节、原文/想法内容和上下文。"
+            "kind 可选 all / highlights（划线）/ bookmarks（书签）/ thoughts（想法）；"
+            "query 可按文字筛选，limit 默认 40（最大 200）。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "kind": {"type": "string", "description": "可选：all / highlights / bookmarks / thoughts，默认 all"},
+                "query": {"type": "string", "description": "可选，按笔记文字/章节名筛选"},
+                "limit": {"type": "integer", "description": "可选，最多显示几条（默认 40，最大 200）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "weread_sync",
         "description": (
             "微信读书阅读进度双向同步：action=status 查看同步开关与本地/微信读书进度；"
@@ -563,7 +711,10 @@ TOOL_FUNCS = {
     "get_toc": tool_get_toc,
     "goto_chapter": tool_goto_chapter,
     "search_book": tool_search_book,
+    "unified_shelf": tool_unified_shelf,
     "weread_books": weread.tool_weread_books,
+    "weread_search": weread.tool_weread_search,
+    "weread_notes": weread.tool_weread_notes,
     "weread_open_book": weread.tool_weread_open_book,
     "weread_read_page": weread.tool_weread_read_page,
     "weread_toc": weread.tool_weread_toc,
