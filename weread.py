@@ -37,7 +37,7 @@ COOKIE_FILE = os.path.expanduser("~/.config/ebook-mcp/weread-cookie.txt")
 
 _SHELF_TTL = 300
 _READER_TTL = 600
-_SHELF_CACHE = {"ts": 0.0, "books": [], "progress": {}}
+_SHELF_CACHE = {"ts": 0.0, "books": [], "progress": {}, "groups": [], "book_groups": {}}
 _READER_CACHE = {}
 _CHAPTER_CACHE = OrderedDict()
 _CHAPTER_CACHE_MAX = 40
@@ -47,6 +47,7 @@ _HTTP_LAST = 0.0
 _HTTP_MIN_INTERVAL = float(os.environ.get("EBOOK_MCP_WEREAD_MIN_INTERVAL", "0.12") or 0.12)
 _REFRESH_LOCK = threading.Lock()
 _LAST_REFRESH_ATTEMPT = {"ts": 0.0}
+_COOKIE_LOCK = threading.Lock()
 _SYNC_STATUS = {}
 _PUSH_LOCK = threading.Lock()
 _PUSH_PENDING = {}
@@ -99,6 +100,66 @@ def _pace():
         _HTTP_LAST = time.time()
 
 
+def _merge_set_cookies(set_cookies):
+    if not set_cookies:
+        return False
+    path = os.path.expanduser(COOKIE_FILE)
+    with _COOKIE_LOCK:
+        current = {}
+        try:
+            for part in _cookie().split(";"):
+                key, sep, value = part.strip().partition("=")
+                if sep and key:
+                    current[key] = value
+        except Exception:
+            pass
+        changed = False
+        for raw in set_cookies:
+            first = raw.split(";", 1)[0].strip()
+            key, sep, value = first.partition("=")
+            if not sep or not key or not value:
+                if key and not value and key in current:
+                    current.pop(key, None)
+                    changed = True
+                continue
+            if current.get(key) != value:
+                current[key] = value
+                changed = True
+        if not changed:
+            return False
+        order = ["wr_vid", "wr_skey", "wr_rt", "wr_ql", "wr_gid", "wr_fp", "wr_pf"]
+        keys = [k for k in order if k in current] + [k for k in current if k not in order]
+        text = "; ".join("%s=%s" % (k, current[k]) for k in keys)
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            return False
+        return True
+
+
+def _renew_cookie_from_site():
+    try:
+        before = _cookie()
+    except Exception:
+        return False
+    try:
+        _http("GET", "/web/shelf", referer=BASE + "/web/shelf")
+    except Exception:
+        return False
+    try:
+        return _cookie() != before
+    except Exception:
+        return False
+
+
 def _http(method, path, payload=None, referer=None, timeout=25, attempts=3):
     url = path if path.startswith("http") else BASE + path
     cookie = _cookie()
@@ -119,7 +180,12 @@ def _http(method, path, payload=None, referer=None, timeout=25, attempts=3):
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8", "replace")
+                body = resp.read().decode("utf-8", "replace")
+                try:
+                    _merge_set_cookies(resp.headers.get_all("Set-Cookie") or [])
+                except Exception:
+                    pass
+                return body
         except urllib.error.HTTPError as exc:
             try:
                 body = exc.read().decode("utf-8", "replace")[:160]
@@ -199,6 +265,11 @@ def _with_session_retry(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except WeReadSessionError:
+        if _renew_cookie_from_site():
+            try:
+                return fn(*args, **kwargs)
+            except WeReadSessionError:
+                pass
         if refresh_cookie(auto=True):
             return fn(*args, **kwargs)
         raise
@@ -391,32 +462,63 @@ def _fetch_shelf_network():
         for item in data.get("bookProgress") or []:
             if item.get("bookId"):
                 progress[item["bookId"]] = item
+    groups = []
+    book_groups = {}
+    for item in sh.get("booksAndArchives") or []:
+        if not isinstance(item, dict) or item.get("role") != "archive":
+            continue
+        name = (item.get("name") or "未命名分组").strip()
+        group_ids = []
+        for bid in item.get("allBookIds") or item.get("bookIds") or []:
+            if isinstance(bid, str) and bid:
+                group_ids.append(bid)
+                lst = book_groups.setdefault(bid, [])
+                if name not in lst:
+                    lst.append(name)
+        if group_ids:
+            groups.append({"name": name, "bookIds": group_ids})
     books = [books_by_id[bid] for bid in ids if bid in books_by_id]
-    return books, progress
+    return books, progress, groups, book_groups
 
 
-def get_shelf(force=False):
+def _shelf_state(force=False):
     now = time.time()
     if not force and _SHELF_CACHE["books"] and now - _SHELF_CACHE["ts"] < _SHELF_TTL:
-        return _SHELF_CACHE["books"], _SHELF_CACHE["progress"]
+        return _SHELF_CACHE
     row = weread_cache.get_shelf()
     if not force and row and row["books"] and now - row["ts"] < _SHELF_TTL:
-        _SHELF_CACHE.update({"ts": row["ts"], "books": row["books"], "progress": row["progress"]})
-        return row["books"], row["progress"]
+        _SHELF_CACHE.update({
+            "ts": row["ts"], "books": row["books"], "progress": row["progress"],
+            "groups": row.get("groups") or [], "book_groups": row.get("book_groups") or {},
+        })
+        return _SHELF_CACHE
     try:
-        books, progress = _with_session_retry(_fetch_shelf_network)
+        books, progress, groups, book_groups = _with_session_retry(_fetch_shelf_network)
     except Exception:
         if row and row["books"]:
             _SHELF_CACHE.update({
                 "ts": now - _SHELF_TTL + 30,
-                "books": row["books"],
-                "progress": row["progress"],
+                "books": row["books"], "progress": row["progress"],
+                "groups": row.get("groups") or [], "book_groups": row.get("book_groups") or {},
             })
-            return row["books"], row["progress"]
+            return _SHELF_CACHE
         raise
-    weread_cache.put_shelf(books, progress, now)
-    _SHELF_CACHE.update({"ts": now, "books": books, "progress": progress})
-    return books, progress
+    weread_cache.put_shelf(books, progress, now, groups=groups, book_groups=book_groups)
+    _SHELF_CACHE.update({
+        "ts": now, "books": books, "progress": progress,
+        "groups": groups, "book_groups": book_groups,
+    })
+    return _SHELF_CACHE
+
+
+def get_shelf(force=False):
+    data = _shelf_state(force)
+    return data["books"], data["progress"]
+
+
+def get_shelf_groups(force=False):
+    data = _shelf_state(force)
+    return data["groups"], data["book_groups"]
 
 
 def _shelf_match(books, param):
@@ -1326,21 +1428,329 @@ def tool_weread_notes(args):
     return "\n".join(lines)
 
 
+def _fetch_user_profile():
+    vid = _cookie_vid()
+    if not vid:
+        return {}
+    ref = BASE + "/web/shelf"
+    try:
+        data = _with_session_retry(
+            lambda: _get_json("/web/user?userVid=" + urllib.parse.quote(vid), ref)
+        )
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _fetch_finished_book_count(books):
+    if not books:
+        return None
+    bid = books[0].get("bookId")
+    if not bid:
+        return None
+    path = (
+        "/web/book/readInfo?bookId=%s&finishedBookCount=1&finishedBookIndex=1&finishedDate=1"
+        % urllib.parse.quote(str(bid))
+    )
+    try:
+        data = _with_session_retry(lambda: _get_json(path, BASE + "/web/shelf"))
+        if isinstance(data, dict) and data.get("finishedBookCount") is not None:
+            return int(data.get("finishedBookCount"))
+    except Exception:
+        pass
+    return None
+
+
+def fetch_book_reading_stat(book, reader):
+    info = reader.get("bookInfo") or {}
+    bid = str(info.get("bookId") or book.get("bookId") or "")
+    ref = BASE + "/web/reader/" + reader["path"]
+    path = "/web/book/readingStat?bookId=%s&showUserNum=2" % urllib.parse.quote(bid)
+    try:
+        data = _with_session_retry(lambda: _get_json(path, ref))
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        return {"_error": str(exc)}
+
+
+def tool_weread_stats(args):
+    data = _shelf_state()
+    books = data["books"]
+    progress = data["progress"]
+    groups = data.get("groups") or []
+    book_groups = data.get("book_groups") or {}
+    finished = reading = unread = 0
+    formats = {}
+    for b in books:
+        bid = b.get("bookId")
+        pct = (progress.get(bid) or {}).get("progress")
+        if pct is not None and pct >= 100:
+            finished += 1
+        elif pct is not None and pct > 0:
+            reading += 1
+        else:
+            unread += 1
+        fmt = (b.get("format") or "未知").upper()
+        formats[fmt] = formats.get(fmt, 0) + 1
+    lines = ["微信读书阅读统计"]
+    user = _fetch_user_profile()
+    if user.get("name"):
+        medal = (user.get("medalInfo") or {}).get("title") if isinstance(user.get("medalInfo"), dict) else ""
+        lines.append("用户：%s%s" % (user.get("name"), ("（%s）" % medal) if medal else ""))
+    lines.append(
+        "书架：%d 本 · 已读完 %d · 在读 %d · 未读 %d"
+        % (len(books), finished, reading, unread)
+    )
+    total_finished = _fetch_finished_book_count(books)
+    if total_finished is not None:
+        lines.append("微信读书累计读完：%d 本" % total_finished)
+    if formats:
+        lines.append("格式：" + " · ".join("%s %d" % (k, v) for k, v in sorted(formats.items())))
+    if groups:
+        parts = ["%s %d" % (g.get("name") or "", len(g.get("bookIds") or [])) for g in groups]
+        ungrouped = sum(1 for b in books if not (book_groups.get(b.get("bookId")) or []))
+        lines.append("分组：未分组 %d · %s" % (ungrouped, " · ".join(parts)))
+    book_arg = args.get("book")
+    if book_arg not in (None, ""):
+        book = resolve_book(str(book_arg))
+        reader = get_reader(book)
+        info = reader.get("bookInfo") or {}
+        bid = str(info.get("bookId") or book.get("bookId") or "")
+        title = _book_title(reader, book)
+        author = info.get("author") or book.get("author") or ""
+        p = progress.get(bid) or {}
+        pct = p.get("progress")
+        lines.append("")
+        lines.append("《%s》" % title)
+        if author:
+            lines.append("作者：%s" % author)
+        if pct is not None:
+            lines.append("你的阅读进度：%s%%" % int(pct))
+        else:
+            lines.append("你的阅读进度：暂无")
+        if info.get("totalWords"):
+            lines.append("全书字数：约 %s 字" % info.get("totalWords"))
+        bgs = book_groups.get(bid) or []
+        if bgs:
+            lines.append("分组：%s" % " / ".join(bgs))
+        stat = fetch_book_reading_stat(book, reader)
+        if "_error" in stat:
+            lines.append("阅读概况：暂不可用（%s）" % stat.get("_error"))
+        elif stat:
+            rc = int(stat.get("readingCount") or 0)
+            fc = int(stat.get("finishReadingCount") or 0)
+            rate = ("（%.1f%%）" % (fc * 100.0 / rc)) if rc else ""
+            lines.append("阅读人数：%d · 读完人数：%d%s" % (rc, fc, rate))
+            lines.append(
+                "今日在读：%s · 月均阅读：%s"
+                % (stat.get("todayReadingCount", 0), stat.get("readingMonthAvg", 0))
+            )
+            lines.append(
+                "好友在读：%s · 好友读完：%s"
+                % (stat.get("friendReadingCount", 0), stat.get("friendFinishReadingCount", 0))
+            )
+    else:
+        lines.append("传 book=\"书名关键词或 bookId\" 可查看单本书的阅读人数、读完人数、今日在读等数据。")
+    return "\n".join(lines)
+
+
+def _export_notes_markdown(book, reader, data, selected):
+    title = _book_title(reader, book)
+    info = reader.get("bookInfo") or {}
+    author = info.get("author") or book.get("author") or ""
+    lines = ["# 《%s》微信读书笔记" % title, ""]
+    if author:
+        lines.append("- 作者：%s" % author)
+    lines.append("- 导出时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"))
+    lines.append(
+        "- 统计：划线 %d · 书签 %d · 想法 %d"
+        % (len(selected["highlights"]), len(selected["bookmarks"]), len(selected["thoughts"]))
+    )
+    lines.append("")
+
+    def chapter_heading(rec):
+        idx = rec.get("chapterIdx")
+        name = rec.get("chapterName") or ""
+        if idx:
+            return "第 %s 章 %s" % (idx, name)
+        return name or "未分章"
+
+    if selected["highlights"]:
+        lines.append("## 划线")
+        lines.append("")
+        for rec in selected["highlights"]:
+            lines.append("### %s" % chapter_heading(rec))
+            text = (rec.get("text") or "").strip()
+            for para in text.splitlines():
+                para = para.strip()
+                if para:
+                    lines.append("> " + para)
+            ct = int(rec.get("createTime") or 0)
+            if ct:
+                lines.append("")
+                lines.append("_%s_" % time.strftime("%Y-%m-%d", time.localtime(ct)))
+            lines.append("")
+    if selected["thoughts"]:
+        lines.append("## 想法")
+        lines.append("")
+        for rec in selected["thoughts"]:
+            lines.append("### %s" % chapter_heading(rec))
+            lines.append("")
+            content = (rec.get("text") or "").strip()
+            for para in content.splitlines():
+                lines.append(para)
+            context = _normalize_note_text(rec.get("context") or "")
+            if context:
+                lines.append("")
+                lines.append("> 出处：%s" % context)
+            ct = int(rec.get("createTime") or 0)
+            if ct:
+                lines.append("")
+                lines.append("_%s_" % time.strftime("%Y-%m-%d", time.localtime(ct)))
+            lines.append("")
+    if selected["bookmarks"]:
+        lines.append("## 书签")
+        lines.append("")
+        for rec in selected["bookmarks"]:
+            lines.append("### %s" % chapter_heading(rec))
+            lines.append("")
+            lines.append((rec.get("text") or "").strip())
+            ct = int(rec.get("createTime") or 0)
+            if ct:
+                lines.append("")
+                lines.append("_%s_" % time.strftime("%Y-%m-%d", time.localtime(ct)))
+            lines.append("")
+    if not any(selected.values()):
+        lines.append("（没有笔记）")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _export_notes_text(book, reader, data, selected):
+    title = _book_title(reader, book)
+    lines = ["《%s》微信读书笔记" % title, "=" * 24, ""]
+    for label, key in (("划线", "highlights"), ("想法", "thoughts"), ("书签", "bookmarks")):
+        items = selected.get(key) or []
+        if not items:
+            continue
+        lines.append("【%s】" % label)
+        for rec in items:
+            idx = rec.get("chapterIdx")
+            name = rec.get("chapterName") or ""
+            loc = ("第 %s 章 %s" % (idx, name)) if idx else name
+            lines.append("- %s：%s" % (loc, _normalize_note_text(rec.get("text") or "")))
+            if key == "thoughts":
+                ctx = _normalize_note_text(rec.get("context") or "")
+                if ctx:
+                    lines.append("  出处：%s" % ctx)
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def tool_weread_export_notes(args):
+    book = resolve_book(str(args.get("book") or ""))
+    reader = get_reader(book)
+    data = _fetch_notes_data(book, reader)
+    kind = str(args.get("kind") or "all").strip().lower()
+    kind_map = {
+        "all": "all", "全部": "all",
+        "highlights": "highlights", "highlight": "highlights", "划线": "highlights",
+        "bookmarks": "bookmarks", "bookmark": "bookmarks", "书签": "bookmarks",
+        "thoughts": "thoughts", "thought": "thoughts", "想法": "thoughts",
+    }
+    if kind not in kind_map:
+        raise ToolError("kind 只能是 all / highlights / bookmarks / thoughts")
+    kind_key = kind_map[kind]
+    query = str(args.get("query") or "").strip().lower()
+
+    def matches(rec):
+        if not query:
+            return True
+        hay = " ".join([rec.get("text") or "", rec.get("context") or "", rec.get("chapterName") or ""]).lower()
+        return query in hay
+
+    selected = {
+        "highlights": [x for x in data["highlights"] if matches(x)] if kind_key in ("all", "highlights") else [],
+        "bookmarks": [x for x in data["bookmarks"] if matches(x)] if kind_key in ("all", "bookmarks") else [],
+        "thoughts": [x for x in data["thoughts"] if matches(x)] if kind_key in ("all", "thoughts") else [],
+    }
+    total = sum(len(v) for v in selected.values())
+    title = _book_title(reader, book)
+    if total == 0:
+        return "《%s》没有可导出的笔记%s。" % (title, ("（筛选：%s）" % args.get("query")) if query else "")
+    fmt = str(args.get("format") or "md").strip().lower().lstrip(".")
+    if fmt in ("markdown", "md"):
+        fmt = "md"
+    elif fmt not in ("json", "txt"):
+        raise ToolError("format 只能是 md / json / txt")
+    path_arg = args.get("path")
+    if path_arg not in (None, ""):
+        out_path = os.path.expanduser(str(path_arg))
+        if os.path.isdir(out_path):
+            safe_title = re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or "notes"
+            out_path = os.path.join(out_path, "%s-微信读书笔记.%s" % (safe_title[:60], fmt))
+    else:
+        outdir = os.path.expanduser("~/Documents/ebook-notes")
+        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or "notes"
+        out_path = os.path.join(outdir, "%s-微信读书笔记.%s" % (safe_title[:60], fmt))
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(out_dir, exist_ok=True)
+    if fmt == "json":
+        info = reader.get("bookInfo") or {}
+        payload = {
+            "title": title,
+            "author": info.get("author") or book.get("author") or "",
+            "bookId": info.get("bookId") or book.get("bookId"),
+            "exported_at": int(time.time()),
+            "highlights": selected["highlights"],
+            "bookmarks": selected["bookmarks"],
+            "thoughts": selected["thoughts"],
+        }
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+    elif fmt == "txt":
+        content = _export_notes_text(book, reader, data, selected)
+    else:
+        content = _export_notes_markdown(book, reader, data, selected)
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.replace(tmp, out_path)
+    return "已导出《%s》微信读书笔记到：%s（划线 %d · 书签 %d · 想法 %d，格式 %s）" % (
+        title, out_path, len(selected["highlights"]), len(selected["bookmarks"]),
+        len(selected["thoughts"]), fmt,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
 
 def tool_weread_books(args):
     query = str(args.get("query") or "").strip().lower()
-    books, progress = get_shelf(force=bool(args.get("refresh")))
+    group = str(args.get("group") or "").strip()
+    group_low = group.lower()
+    ungrouped_request = group_low in ("未分组", "无分组", "ungrouped")
+    data = _shelf_state(force=bool(args.get("refresh")))
+    books = data["books"]
+    progress = data["progress"]
+    groups = data.get("groups") or []
+    book_groups = data.get("book_groups") or {}
     rows = []
     for b in books:
         title = b.get("title") or ""
         author = b.get("author") or ""
-        hay = " ".join([title, author, str(b.get("bookId") or "")]).lower()
+        bid = b.get("bookId")
+        bgs = book_groups.get(bid) or []
+        if group:
+            if ungrouped_request:
+                if bgs:
+                    continue
+            elif not any(group_low in g.lower() for g in bgs):
+                continue
+        hay = " ".join([title, author, str(bid or "")]).lower()
         if query and query not in hay:
             continue
-        p = progress.get(b.get("bookId")) or {}
+        p = progress.get(bid) or {}
         pct = p.get("progress")
         if pct is None:
             prog_txt = ""
@@ -1352,18 +1762,26 @@ def tool_weread_books(args):
             prog_txt = " · 未读"
         fmt = (b.get("format") or "").upper()
         author_txt = " · %s" % author if author else ""
+        group_txt = " · 分组：%s" % " / ".join(bgs) if bgs else ""
         rows.append(
-            "[%s] 《%s》%s · %s%s"
-            % (b.get("bookId"), title, author_txt, fmt, prog_txt)
+            "[%s] 《%s》%s · %s%s%s"
+            % (bid, title, author_txt, fmt, group_txt, prog_txt)
         )
     header = "微信读书书架：共 %d 本" % len(rows)
     if query:
         header += "（筛选关键词“%s”）" % args.get("query")
+    if group:
+        header += "（分组：%s）" % group
+    if groups and not group:
+        parts = ["%s(%d)" % (g.get("name") or "", len(g.get("bookIds") or [])) for g in groups[:12]]
+        if len(groups) > 12:
+            parts.append("…共 %d 个分组" % len(groups))
+        header += "\n分组：" + "、".join(parts)
     if not rows:
-        return header + "\n没有匹配的书籍。可以不带 query 调 weread_books 看全部。"
+        return header + "\n没有匹配的书籍。可以不带 query/group 调 weread_books 看全部。"
     lines = rows[:200]
     if len(rows) > 200:
-        lines.append("……还有 %d 本未显示，可用 query 筛选。" % (len(rows) - 200))
+        lines.append("……还有 %d 本未显示，可用 query/group 筛选。" % (len(rows) - 200))
     return header + "\n\n" + "\n".join(lines) + "\n\n用 weread_open_book(book=\"书名或 bookId\") 开始阅读。"
 
 

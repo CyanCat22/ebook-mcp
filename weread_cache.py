@@ -47,15 +47,26 @@ def get_shelf():
         if not row:
             return None
         data = json.loads(row[1])
-        return {"ts": float(row[0] or 0), "books": data.get("books") or [], "progress": data.get("progress") or {}}
+        return {
+            "ts": float(row[0] or 0),
+            "books": data.get("books") or [],
+            "progress": data.get("progress") or {},
+            "groups": data.get("groups") or [],
+            "book_groups": data.get("book_groups") or {},
+        }
     except Exception:
         return None
 
 
-def put_shelf(books, progress, ts=None):
+def put_shelf(books, progress, ts=None, groups=None, book_groups=None):
     try:
         ts = float(ts if ts is not None else time.time())
-        data = json.dumps({"books": books, "progress": progress}, ensure_ascii=False, separators=(",", ":"))
+        data = json.dumps({
+            "books": books,
+            "progress": progress,
+            "groups": groups or [],
+            "book_groups": book_groups or {},
+        }, ensure_ascii=False, separators=(",", ":"))
         con = _connect()
         try:
             con.execute(

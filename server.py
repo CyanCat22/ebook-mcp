@@ -31,8 +31,9 @@ INSTRUCTIONS = (
     "用户说“下一页/继续”就调用 read_page 或 weread_read_page(direction=\"next\")，"
     "说“上一页”用 direction=\"prev\"，说“第 N 页”用 page=N（页码从 1 开始）。"
     "用户说“我的书架/最近在读”时用 unified_shelf（本地 + 微信读书合并）；"
-    "找微信读书里的句子用 weread_search，查看划线和想法用 weread_notes；"
-    "不要在回复中输出 Cookie。"
+"查找微信读书里的句子用 weread_search，查看划线和想法用 weread_notes；"
+            "看阅读数据用 weread_stats，导出笔记用 weread_export_notes；"
+            "不要在回复中输出 Cookie。"
 )
 
 
@@ -340,6 +341,9 @@ def tool_search_book(args):
 
 def tool_unified_shelf(args):
     query = str(args.get("query") or "").strip().lower()
+    group = str(args.get("group") or "").strip()
+    group_low = group.lower()
+    ungrouped_request = group_low in ("未分组", "无分组", "ungrouped")
     source = str(args.get("source") or "all").strip().lower()
     if source in ("本地", "local"):
         source = "local"
@@ -355,7 +359,7 @@ def tool_unified_shelf(args):
     notes = []
     local_count = 0
     weread_count = 0
-    if source in ("all", "local"):
+    if source in ("all", "local") and not group:
         for b in library.scan_books():
             meta = library.get_meta(b)
             hay = " ".join([meta["title"], meta["author"], b["name"]]).lower()
@@ -383,14 +387,23 @@ def tool_unified_shelf(args):
     if source in ("all", "weread"):
         try:
             wbooks, wprog = weread.get_shelf()
+            _groups, book_groups = weread.get_shelf_groups()
             for b in wbooks:
                 title = b.get("title") or ""
                 author = b.get("author") or ""
-                hay = " ".join([title, author, str(b.get("bookId") or "")]).lower()
+                bid = b.get("bookId")
+                bgs = book_groups.get(bid) or []
+                if group:
+                    if ungrouped_request:
+                        if bgs:
+                            continue
+                    elif not any(group_low in g.lower() for g in bgs):
+                        continue
+                hay = " ".join([title, author, str(bid or "")]).lower()
                 if query and query not in hay:
                     continue
                 weread_count += 1
-                p = wprog.get(b.get("bookId")) or {}
+                p = wprog.get(bid) or {}
                 pct = p.get("progress")
                 rt = int(p.get("readUpdateTime") or 0)
                 if pct is None:
@@ -404,12 +417,13 @@ def tool_unified_shelf(args):
                 if rt:
                     status += (" · " if status else "") + time.strftime("%Y-%m-%d %H:%M", time.localtime(rt))
                 author_txt = " · %s" % author if author else ""
+                group_txt = " · 分组：%s" % " / ".join(bgs) if bgs else ""
                 rows.append((
                     rt,
-                    "[微信:%s] 《%s》%s · %s · %s"
+                    "[微信:%s] 《%s》%s · %s%s · %s"
                     % (
-                        b.get("bookId"), title, author_txt,
-                        (b.get("format") or "").upper(), status,
+                        bid, title, author_txt,
+                        (b.get("format") or "").upper(), group_txt, status,
                     ),
                 ))
         except Exception as exc:
@@ -420,6 +434,8 @@ def tool_unified_shelf(args):
     )
     if query:
         header += "（筛选关键词“%s”）" % args.get("query")
+    if group:
+        header += "（微信读书分组：%s）" % group
     if notes:
         header += "\n" + "\n".join(notes)
     if not rows:
@@ -533,13 +549,14 @@ TOOLS = [
         "name": "weread_books",
         "description": (
             "列出微信读书书架（用本机登录 Cookie 读取用户自己的书架），返回每本书的 bookId、"
-            "书名、作者、格式和阅读进度。用户问“我的微信读书书架”“微信读书里有哪些书”时调用；"
-            "可传 query 按书名/作者筛选。"
+            "书名、作者、格式、分组和阅读进度。用户问“我的微信读书书架”“微信读书里有哪些书”时调用；"
+            "可传 query 按书名/作者筛选，group 按分组筛选（如 文学；未分组）。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "可选，按书名/作者/bookId 关键词筛选"},
+                "group": {"type": "string", "description": "可选，按微信读书分组筛选（如 文学；填 未分组 看未分组书）"},
                 "refresh": {"type": "boolean", "description": "可选，强制重新拉取书架"},
             },
             "additionalProperties": False,
@@ -623,14 +640,15 @@ TOOLS = [
         "name": "unified_shelf",
         "description": (
             "统一书架：把本地电子书和微信读书书架合并成一个列表，按最近阅读时间排序，"
-            "返回来源（本地/微信）、编号、书名、作者、格式和阅读进度。"
-            "source 可选 all/local/weread，query 按书名/作者筛选，limit 默认 80。"
+            "返回来源（本地/微信）、编号、书名、作者、格式、分组和阅读进度。"
+            "source 可选 all/local/weread，query 按书名/作者筛选，group 只筛微信读书分组（如 文学；未分组），limit 默认 80。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "可选，按书名/作者关键词筛选"},
                 "source": {"type": "string", "description": "可选：all / local / weread，默认 all"},
+                "group": {"type": "string", "description": "可选，只筛微信读书的某个分组（如 文学；未分组）"},
                 "limit": {"type": "integer", "description": "可选，最多返回几本（默认 80，最大 200）"},
             },
             "additionalProperties": False,
@@ -668,6 +686,41 @@ TOOLS = [
                 "kind": {"type": "string", "description": "可选：all / highlights / bookmarks / thoughts，默认 all"},
                 "query": {"type": "string", "description": "可选，按笔记文字/章节名筛选"},
                 "limit": {"type": "integer", "description": "可选，最多显示几条（默认 40，最大 200）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_stats",
+        "description": (
+            "微信读书阅读统计：查看书架总数、已读完/在读/未读数、格式分布、分组数量、"
+            "累计读完本数和用户信息；传 book 时还会返回该书的阅读进度、全书字数、"
+            "阅读人数、读完人数、今日在读、月均阅读、好友在读等数据。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "可选，书名关键词或 bookId，查看单本书的阅读数据"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_export_notes",
+        "description": (
+            "把微信读书里一本书的划线、书签、想法导出到本地文件（Markdown / JSON / 纯文本）。"
+            "默认写到 ~/Documents/ebook-notes/<书名>-微信读书笔记.md；可用 path 指定文件或目录，"
+            "kind / query 可筛选导出内容。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "kind": {"type": "string", "description": "可选：all / highlights / bookmarks / thoughts，默认 all"},
+                "query": {"type": "string", "description": "可选，按笔记文字筛选"},
+                "format": {"type": "string", "description": "可选：md（默认）/ json / txt"},
+                "path": {"type": "string", "description": "可选，输出文件路径或目录；默认 ~/Documents/ebook-notes/"},
             },
             "required": ["book"],
             "additionalProperties": False,
@@ -715,6 +768,8 @@ TOOL_FUNCS = {
     "weread_books": weread.tool_weread_books,
     "weread_search": weread.tool_weread_search,
     "weread_notes": weread.tool_weread_notes,
+    "weread_stats": weread.tool_weread_stats,
+    "weread_export_notes": weread.tool_weread_export_notes,
     "weread_open_book": weread.tool_weread_open_book,
     "weread_read_page": weread.tool_weread_read_page,
     "weread_toc": weread.tool_weread_toc,

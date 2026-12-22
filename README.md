@@ -20,14 +20,15 @@
 
 使用本机浏览器登录 `weread.qq.com` 的 Cookie，只读取**你自己账号**本来就能看的内容：
 
-- 同步完整书架（自动合并书架索引与 `syncBook` 接口，支持归档/分组里的书）；`unified_shelf` 把本地书与微信读书合并成统一的最近阅读书架
+- 同步完整书架（自动合并书架索引与 `syncBook` 接口，支持归档/分组里的书）；`unified_shelf` 把本地书与微信读书合并成统一的最近阅读书架；`weread_books(group="文学")` / `unified_shelf(group="文学")` 可按微信读书分组筛选
 - 查看完整章节目录、按章节标题搜索目录
 - 正文全文搜索（`weread_search`），返回章节序号、标题与摘要片段，可用 `max_idx` 继续翻页
-- 查看划线、书签和自己的想法（`weread_notes`），支持按文字筛选、按类型过滤
+- 查看划线、书签和自己的想法（`weread_notes`），支持按文字筛选、按类型过滤；可导出为 Markdown/JSON/TXT 本地文件（`weread_export_notes`）
+- 阅读统计（`weread_stats`）：书架已读/在读/未读数、格式分布、分组统计、累计读完本数；传 `book` 可看单本书的阅读人数、读完人数、今日在读、月均阅读、好友在读等
 - 阅读 EPUB / TXT 章节正文，自动跨章翻页
 - 保存本地阅读进度，并与微信读书**双向同步**（默认开启，可关闭；翻页异步推送，打开时远端的更新进度会自动拉取）
 - **缓存与预取**：书架、目录/书籍信息、章节正文缓存到本地 SQLite；后台预取下一章（章首页同时预取上一章）；临时离线可继续读已缓存章节
-- **稳定性与安全**：请求限速、网络/5xx/429 重试；登录超时（errCode -2012 等）自动从本机 Edge/Chrome 重新提取 Cookie 并重试；macOS 首次读取 Chrome/Edge Safe Storage 会弹钥匙串授权，可选「始终允许」
+- **稳定性与安全**：请求限速、网络/5xx/429 重试；接口返回 `Set-Cookie` 时自动更新本地 Cookie；登录超时（errCode -2012 等）先尝试从网站重新取 Cookie、再从本机 Edge/Chrome 重新提取并重试；macOS 首次读取 Chrome/Edge Safe Storage 会弹钥匙串授权，可选「始终允许」
 - 不绕过付费/会员限制；需要购买的章节会返回提示；PDF 格式的微信读书电子书暂不支持提取文字
 
 > 微信读书接入走的是网页版本地接口（非官方公开 API），页面结构或签名规则变化时可能需要同步调整；请仅在遵守服务条款的前提下读取自己账号可访问的内容。
@@ -91,10 +92,12 @@ EBOOK_MCP_DIRS=/path/to/books:/another/path
 | `get_toc` | 本地书完整目录（每项带起始页码） |
 | `goto_chapter` | 本地书按目录编号或章节名关键词跳转，返回该章起始页正文 |
 | `search_book` | 本地书内搜索，返回页码和上下文片段 |
-| `unified_shelf` | 统一书架：合并本地书与微信读书，按最近阅读排序；`source` 可选 all/local/weread，`query` 筛选 |
-| `weread_books` | 列微信读书书架（书名、作者、格式、阅读进度），支持 `query` 筛选 |
+| `unified_shelf` | 统一书架：合并本地书与微信读书，按最近阅读排序；`source` 可选 all/local/weread，`query` 筛选，`group` 筛微信读书分组 |
+| `weread_books` | 列微信读书书架（书名、作者、格式、分组、阅读进度），支持 `query` 筛选、`group` 分组筛选 |
 | `weread_search` | 微信读书正文全文搜索，返回章节序号、标题和摘要片段；返回 `max_idx` 可继续翻页 |
 | `weread_notes` | 微信读书划线、书签和想法：`kind` 可选 all/highlights/bookmarks/thoughts，`query` 筛选 |
+| `weread_stats` | 微信读书阅读统计：书架已读/在读/未读、格式分布、分组统计、累计读完；传 `book` 看单本书阅读人数等 |
+| `weread_export_notes` | 导出划线/书签/想法到本地文件（md/json/txt，默认 `~/Documents/ebook-notes/`） |
 | `weread_open_book` | 打开微信读书里的书：书籍信息、附近目录、当前页正文 |
 | `weread_read_page` | 微信读书翻页（`direction=next/prev/current` 或 `page=N`），自动跨章、保存本地进度 |
 | `weread_toc` | 微信读书章节目录，支持按标题关键词 `query` 搜索、`page` 翻页 |

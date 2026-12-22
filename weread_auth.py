@@ -14,7 +14,7 @@ from pathlib import Path
 
 COOKIE_FILE = os.path.expanduser("~/.config/ebook-mcp/weread-cookie.txt")
 _KEYS = {}
-_NEEDED = ("wr_vid", "wr_skey", "wr_rt", "wr_ql", "wr_gid", "wr_fp")
+_NEEDED = ("wr_vid", "wr_skey", "wr_rt", "wr_ql", "wr_gid", "wr_fp", "wr_pf")
 
 
 class CookieRefreshError(Exception):
