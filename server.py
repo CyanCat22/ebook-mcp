@@ -1,0 +1,748 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ebook-reader MCP server: turn the AI chat window into a local ebook reader.
+
+Zero dependencies (Python 3.9+ stdlib only), JSON-RPC 2.0 over stdio.
+"""
+import json
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import library
+import weread
+from book_model import (
+    DEFAULT_PAGE_CHARS, MAX_PAGE_CHARS, MIN_PAGE_CHARS,
+    clamp_size, effective_toc, format_page,
+)
+from library import ToolError
+
+SERVER_NAME = "ebook-reader"
+VERSION = "1.0.0"
+SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+INSTRUCTIONS = (
+    "本地电子书 + 微信读书阅读器。用户阅读时，把 open_book / read_page / goto_chapter "
+    "或 weread_open_book / weread_read_page / weread_goto_chapter 返回的"
+    "正文原样展示在聊天里（保留书眉、分隔线和换行），不要总结、翻译、改写或省略；"
+    "用户说“下一页/继续”就调用 read_page 或 weread_read_page(direction=\"next\")，"
+    "说“上一页”用 direction=\"prev\"，说“第 N 页”用 page=N（页码从 1 开始）。"
+    "不确定书名时先用 list_books（本地）或 weread_books（微信读书书架）；"
+    "不要在回复中输出 Cookie。"
+)
+
+
+def log(msg):
+    try:
+        sys.stderr.write("[ebook-reader] " + msg + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Argument helpers
+# ---------------------------------------------------------------------------
+
+def need_str(args, key):
+    v = args.get(key)
+    if not isinstance(v, str) or not v.strip():
+        raise ToolError("缺少参数 %s" % key)
+    return v.strip()
+
+
+def opt_int(args, key):
+    v = args.get(key)
+    if v is None or v == "":
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ToolError("参数 %s 需要是整数，收到：%r" % (key, v))
+
+
+def requested_size(args, saved):
+    if args.get("page_size") not in (None, ""):
+        return clamp_size(opt_int(args, "page_size"))
+    if saved.get("page_size") is not None:
+        return clamp_size(saved.get("page_size"))
+    return DEFAULT_PAGE_CHARS
+
+
+def flip_page(args, save=True):
+    book = library.resolve_book(need_str(args, "book"))
+    saved = library.STORE.data["progress"].get(book.id, {})
+    saved_size = clamp_size(saved.get("page_size") or DEFAULT_PAGE_CHARS)
+    size = requested_size(args, saved)
+    pages, starts = book.paginate(size)
+    total = len(pages)
+    cur = int(saved.get("page", 1))
+    if saved.get("page") and size != saved_size:
+        old_pages, _ = book.paginate(saved_size)
+        if old_pages:
+            cur = int(round((cur - 1) / float(max(1, len(old_pages))) * total)) + 1
+    direction = str(args.get("direction") or "current").strip().lower()
+    if direction in ("下一页", "下页", "next", "forward"):
+        direction = "next"
+    elif direction in ("上一页", "上页", "prev", "previous", "back"):
+        direction = "prev"
+    elif direction in ("当前", "current", ""):
+        direction = "current"
+    else:
+        raise ToolError("direction 只能是 current / next / prev")
+    page_arg = opt_int(args, "page")
+    if page_arg is not None:
+        cur = page_arg
+    if direction == "next":
+        cur += 1
+    elif direction == "prev":
+        cur -= 1
+    note = ""
+    if cur < 1:
+        cur = 1
+        if direction == "prev":
+            note = "（已经是第一页）"
+    if cur > total:
+        cur = total
+        if direction == "next":
+            note = "（已经是最后一页）"
+    if save:
+        library.save_progress(book, cur, size)
+    out = format_page(book, pages, starts, cur)
+    if note:
+        out += "\n" + note
+    return book, size, pages, starts, cur, out
+
+
+# ---------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------
+
+def tool_list_books(args):
+    query = str(args.get("query") or "").strip().lower()
+    books = library.scan_books()
+    rows = []
+    for b in books:
+        meta = library.get_meta(b)
+        hay = " ".join([meta["title"], meta["author"], b["name"]]).lower()
+        if query and query not in hay:
+            continue
+        prog = library.STORE.data["progress"].get(b["id"])
+        prog_txt = ""
+        if prog:
+            prog_txt = " · 上次读到第 %s 页" % prog.get("page", 1)
+        author_txt = " · %s" % meta["author"] if meta["author"] else ""
+        rows.append(
+            "[%s] 《%s》%s · %s%s\n    %s"
+            % (
+                b["id"], meta["title"], author_txt,
+                library.fmt_display(b["format"]), prog_txt, b["path"],
+            )
+        )
+    dirs = library.library_dirs()
+    header = "书架：共 %d 本" % len(rows)
+    if query:
+        header += "（筛选关键词“%s”）" % args.get("query")
+    if dirs:
+        header += "\n搜索目录：" + "、".join(dirs)
+    if not rows:
+        if query:
+            tip = "没有匹配“%s”的书。可以换关键词，或不带 query 调 list_books 看全部。" % args.get("query")
+        else:
+            tip = (
+                "没有找到电子书。把 EPUB / TXT / Markdown / HTML 放进 ~/Books、~/Documents/Books、"
+                "~/Desktop/Books、~/Downloads（或设置环境变量 EBOOK_MCP_DIRS），"
+                "也可以直接用 open_book 传文件绝对路径。\n"
+                "PDF 需安装 pdftotext（brew install poppler），MOBI/AZW3 需安装 Calibre（ebook-convert）。"
+            )
+        return header + "\n\n" + tip
+    lines = rows[:200]
+    if len(rows) > 200:
+        lines.append("……还有 %d 本未显示，可用 query 筛选。" % (len(rows) - 200))
+    return (
+        header + "\n\n" + "\n".join(lines)
+        + "\n\n用 open_book(book=\"编号或书名\") 打开阅读。"
+    )
+
+
+def tool_open_book(args):
+    book = library.resolve_book(need_str(args, "book"))
+    saved = library.STORE.data["progress"].get(book.id, {})
+    saved_size = clamp_size(saved.get("page_size") or DEFAULT_PAGE_CHARS)
+    size = requested_size(args, saved)
+    pages, starts = book.paginate(size)
+    total = len(pages)
+    cur = int(saved.get("page", 1))
+    if saved.get("page") and size != saved_size:
+        old_pages, _ = book.paginate(saved_size)
+        if old_pages:
+            cur = int(round((cur - 1) / float(max(1, len(old_pages))) * total)) + 1
+    page_arg = opt_int(args, "page")
+    if page_arg is not None:
+        cur = page_arg
+    direction = str(args.get("direction") or "current").strip().lower()
+    if direction in ("下一页", "下页", "next"):
+        cur += 1
+    elif direction in ("上一页", "上页", "prev", "previous"):
+        cur -= 1
+    cur = max(1, min(total, cur))
+    library.save_progress(book, cur, size)
+    toc = effective_toc(book)
+    pct = int(round(cur / float(total) * 100)) if total else 0
+    out = ["《%s》" % book.title]
+    if book.author:
+        out.append("作者：%s" % book.author)
+    out.append(
+        "格式：%s · 共 %d 页 · 当前第 %d 页（%d%%）· 每页 %d 字"
+        % (library.fmt_display(book.fmt), total, cur, pct, size)
+    )
+    out.append("文件：%s" % book.path)
+    out.append("─" * 24)
+    if toc:
+        out.append("目录（共 %d 项）" % len(toc))
+        for i, e in enumerate(toc[:40], 1):
+            pg = starts.get(e["section"], 1)
+            indent = "  " * max(0, min(6, int(e.get("depth", 1)) - 1))
+            out.append("%d. %s%s  —— 第 %d 页" % (i, indent, e["title"], pg))
+        if len(toc) > 40:
+            out.append("……还有 %d 项，完整目录用 get_toc 查看" % (len(toc) - 40))
+    else:
+        out.append("（本书没有目录信息，可直接按页阅读）")
+    out.append("─" * 24)
+    out.append(format_page(book, pages, starts, cur))
+    return "\n".join(out)
+
+
+def tool_read_page(args):
+    _, _, _, _, _, text = flip_page(args)
+    return text
+
+
+def tool_get_toc(args):
+    book = library.resolve_book(need_str(args, "book"))
+    saved = library.STORE.data["progress"].get(book.id, {})
+    size = requested_size(args, saved)
+    pages, starts = book.paginate(size)
+    toc = effective_toc(book)
+    lines = ["《%s》目录（共 %d 项）" % (book.title, len(toc))]
+    shown = 0
+    for i, e in enumerate(toc, 1):
+        pg = starts.get(e["section"])
+        if pg is None:
+            continue
+        indent = "  " * max(0, min(6, int(e.get("depth", 1)) - 1))
+        lines.append("%d. %s%s  —— 第 %d 页" % (i, indent, e["title"], pg))
+        shown += 1
+        if shown >= 300:
+            lines.append("……目录过长，仅显示前 300 项")
+            break
+    if shown == 0:
+        lines.append("（本书没有目录信息）")
+    lines.append("用 goto_chapter(book=..., chapter=编号) 跳转，或用 read_page(page=页码) 翻页。")
+    return "\n".join(lines)
+
+
+def tool_goto_chapter(args):
+    book = library.resolve_book(need_str(args, "book"))
+    chapter = args.get("chapter")
+    if chapter is None or str(chapter).strip() == "":
+        raise ToolError("缺少参数 chapter（目录编号或章节标题关键词）")
+    toc = effective_toc(book)
+    if not toc:
+        raise ToolError("《%s》没有目录信息，可用 read_page 按页阅读。" % book.title)
+    s = str(chapter).strip()
+    idx = None
+    if s.isdigit():
+        n = int(s)
+        if 1 <= n <= len(toc):
+            idx = n - 1
+        else:
+            raise ToolError("目录编号超出范围（1–%d）" % len(toc))
+    else:
+        q = s.lower()
+        exact = [i for i, e in enumerate(toc) if e["title"].strip().lower() == q]
+        if len(exact) == 1:
+            idx = exact[0]
+        else:
+            hits = [i for i, e in enumerate(toc) if q in e["title"].lower()]
+            if len(hits) == 1:
+                idx = hits[0]
+            elif not hits:
+                sample = "；".join(
+                    "%d. %s" % (i + 1, e["title"]) for i, e in enumerate(toc[:8])
+                )
+                raise ToolError(
+                    "没找到章“%s”。可用目录：%s……（完整用 get_toc）" % (chapter, sample)
+                )
+            else:
+                cand = "；".join(
+                    "%d. %s" % (i + 1, toc[i]["title"]) for i in hits[:8]
+                )
+                raise ToolError(
+                    "“%s”匹配到多章：%s。请用编号或更完整的标题。" % (chapter, cand)
+                )
+    si = toc[idx]["section"]
+    saved = library.STORE.data["progress"].get(book.id, {})
+    size = requested_size(args, saved)
+    pages, starts = book.paginate(size)
+    page = starts.get(si, 1)
+    library.save_progress(book, page, size)
+    return format_page(book, pages, starts, page)
+
+
+def tool_search_book(args):
+    book = library.resolve_book(need_str(args, "book"))
+    query = need_str(args, "query")
+    limit = opt_int(args, "limit") or 8
+    limit = max(1, min(30, limit))
+    saved = library.STORE.data["progress"].get(book.id, {})
+    size = requested_size(args, saved)
+    pages, starts = book.paginate(size)
+    needle = query.lower()
+    lines = []
+    found = 0
+    for pi, text in enumerate(pages, 1):
+        hay = text.lower()
+        start = 0
+        while found < limit:
+            idx = hay.find(needle, start)
+            if idx < 0:
+                break
+            before = text[max(0, idx - 30):idx].replace("\n", " ")
+            match = text[idx:idx + len(query)].replace("\n", " ")
+            after = text[idx + len(query):idx + len(query) + 40].replace("\n", " ")
+            si = None
+            for k in sorted(starts, key=lambda x: starts[x]):
+                if starts[k] <= pi:
+                    si = k
+                else:
+                    break
+            chap = ""
+            if si is not None and 0 <= si < len(book.sections):
+                chap = book.sections[si].title.strip()
+            where = "第 %d 页" % pi + (" · %s" % chap if chap else "")
+            lines.append("%d. %s：…%s【%s】%s…" % (found + 1, where, before, match, after))
+            found += 1
+            start = idx + max(1, len(needle))
+        if found >= limit:
+            break
+    if not lines:
+        return "在《%s》中没有找到“%s”。可以换个关键词，或先 get_toc 看目录。" % (book.title, query)
+    head = "在《%s》中找到 %d 处“%s”（每页 %d 字，最多显示 %d 处）：" % (
+        book.title, found, query, size, limit
+    )
+    return head + "\n" + "\n".join(lines) + "\n用 read_page(book=..., page=页码) 查看对应页全文。"
+
+
+TOOLS = [
+    {
+        "name": "list_books",
+        "description": (
+            "列出本地书架（扫描 ~/Books、~/Documents/Books、~/Desktop/Books、~/Downloads，"
+            "或环境变量 EBOOK_MCP_DIRS 指定的目录），返回每本书的编号、书名、作者、格式和上次阅读页码。"
+            "用户不知道读哪本、或要按关键词找书时先调用。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "可选，按书名/作者/文件名关键词筛选"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "open_book",
+        "description": (
+            "打开一本书：返回书籍信息、目录和当前页正文，可直接作为阅读窗口展示给用户。"
+            "book 可以是书架编号、书名关键词或本地文件绝对路径（.epub/.txt/.md/.html）。"
+            "默认接着上次读到的位置；可用 page 指定页码（从 1 开始）或 direction=next/prev。"
+            "阅读窗口模式：把返回的正文原样展示给用户，不要总结、翻译或改写。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
+                "page": {"type": "integer", "description": "可选，起始页码（从 1 开始）"},
+                "direction": {"type": "string", "description": "可选：current / next / prev"},
+                "page_size": {"type": "integer", "description": "可选，每页字符数（默认 1500，范围 400–6000）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "read_page",
+        "description": (
+            "阅读翻页：返回指定页或上一页/下一页的正文，像阅读器一样展示。"
+            "direction=next 读下一页，prev 读上一页，current 读当前页；page 指定页码（从 1 开始）。"
+            "会自动保存阅读进度。阅读窗口模式：把返回文本原样展示给用户，不要总结、翻译、改写或省略。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
+                "direction": {"type": "string", "description": "可选：current / next / prev，默认 current"},
+                "page": {"type": "integer", "description": "可选，指定页码（从 1 开始）"},
+                "page_size": {"type": "integer", "description": "可选，每页字符数（默认沿用上次，1500 左右）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_toc",
+        "description": "查看一本书的完整目录（每项带起始页码），用于找章节或定位页码。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goto_chapter",
+        "description": (
+            "跳转到指定章节并返回该章起始页正文。chapter 可以是目录编号（1、2…）或章节标题关键词。"
+            "返回的正文请原样展示给用户，不要总结或改写。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
+                "chapter": {"type": "string", "description": "目录编号或章节标题关键词"},
+                "page_size": {"type": "integer", "description": "可选，每页字符数"},
+            },
+            "required": ["book", "chapter"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "search_book",
+        "description": "在书内搜索关键词，返回匹配所在的页码和上下文片段；再用 read_page(page=页码) 读全文。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
+                "query": {"type": "string", "description": "要搜索的关键词"},
+                "limit": {"type": "integer", "description": "可选，最多返回几处（默认 8，最大 30）"},
+            },
+            "required": ["book", "query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_books",
+        "description": (
+            "列出微信读书书架（用本机登录 Cookie 读取用户自己的书架），返回每本书的 bookId、"
+            "书名、作者、格式和阅读进度。用户问“我的微信读书书架”“微信读书里有哪些书”时调用；"
+            "可传 query 按书名/作者筛选。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "可选，按书名/作者/bookId 关键词筛选"},
+                "refresh": {"type": "boolean", "description": "可选，强制重新拉取书架"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_open_book",
+        "description": (
+            "打开微信读书里的一本书，返回书籍信息、附近目录和当前页正文，可直接作为阅读窗口展示。"
+            "book 可以是微信读书书架里的书名关键词或 bookId。默认接着上次本地记录的位置（没有则用微信读书的阅读进度）。"
+            "可用 chapter 指定目录序号或章节标题关键词，page 指定该章页码（从 1 开始），"
+            "page_size 指定每页字符数（默认 1500）。只读取该账号本来能看的章节，不绕过付费/会员限制。"
+            "阅读窗口模式：把返回的正文原样展示给用户，不要总结、翻译或改写。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "chapter": {"type": "string", "description": "可选，目录序号（1、2…）或章节标题关键词"},
+                "page": {"type": "integer", "description": "可选，该章页码（从 1 开始）"},
+                "page_size": {"type": "integer", "description": "可选，每页字符数（默认 1500）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_read_page",
+        "description": (
+            "微信读书阅读翻页：返回当前书上一页/下一页/当前页的正文，自动跨章节翻页并保存本地进度。"
+            "direction=next 下一页，prev 上一页，current 当前页；page 可指定当前章第几页（从 1 开始）。"
+            "阅读窗口模式：把返回的正文原样展示给用户，不要总结、翻译、改写或省略。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "direction": {"type": "string", "description": "可选：current / next / prev，默认 current"},
+                "page": {"type": "integer", "description": "可选，当前章页码（从 1 开始）"},
+                "page_size": {"type": "integer", "description": "可选，每页字符数（默认沿用上次）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_toc",
+        "description": (
+            "查看微信读书某本书的章节目录（每项带目录序号）；可传 query 在章节标题里搜索关键词，"
+            "或用 page 翻页（每页 200 项）。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "query": {"type": "string", "description": "可选，按章节标题关键词筛选"},
+                "page": {"type": "integer", "description": "可选，目录页码（从 1 开始，每页 200 项）"},
+            },
+            "required": ["book"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_goto_chapter",
+        "description": (
+            "跳转到微信读书某本书的指定章节并返回该章起始页正文。chapter 可以是目录序号（1、2…）"
+            "或章节标题关键词。返回的正文请原样展示给用户，不要总结或改写。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
+                "chapter": {"type": "string", "description": "目录序号或章节标题关键词"},
+                "page_size": {"type": "integer", "description": "可选，每页字符数"},
+            },
+            "required": ["book", "chapter"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_sync",
+        "description": (
+            "微信读书阅读进度双向同步：action=status 查看同步开关与本地/微信读书进度；"
+            "on/off 开启或关闭自动推送；pull 从微信读书拉取最新进度并返回对应页正文；"
+            "push 把当前本地进度立即推送到微信读书。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "status / pull / push / on / off，默认 status"},
+                "book": {"type": "string", "description": "pull/push/status 时可选或必填的书名关键词或 bookId"},
+                "page_size": {"type": "integer", "description": "可选，pull/push 时使用的每页字符数"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "weread_refresh_cookie",
+        "description": (
+            "从本机 Edge/Chrome 重新提取已登录的微信读书 Cookie，保存并验证。"
+            "微信读书登录失效（errCode -2012 等）时调用；macOS 可能弹出钥匙串授权框，需要点允许。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+]
+
+TOOL_FUNCS = {
+    "list_books": tool_list_books,
+    "open_book": tool_open_book,
+    "read_page": tool_read_page,
+    "get_toc": tool_get_toc,
+    "goto_chapter": tool_goto_chapter,
+    "search_book": tool_search_book,
+    "weread_books": weread.tool_weread_books,
+    "weread_open_book": weread.tool_weread_open_book,
+    "weread_read_page": weread.tool_weread_read_page,
+    "weread_toc": weread.tool_weread_toc,
+    "weread_goto_chapter": weread.tool_weread_goto_chapter,
+    "weread_sync": weread.tool_weread_sync,
+    "weread_refresh_cookie": weread.tool_weread_refresh_cookie,
+}
+
+
+def call_tool(name, args):
+    if name not in TOOL_FUNCS:
+        return {
+            "content": [{"type": "text", "text": "未知工具：%s" % name}],
+            "isError": True,
+        }
+    if not isinstance(args, dict):
+        args = {}
+    try:
+        text = TOOL_FUNCS[name](args)
+        return {"content": [{"type": "text", "text": str(text)}]}
+    except ToolError as exc:
+        return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+    except Exception as exc:
+        log("tool %s failed: %s" % (name, traceback.format_exc()))
+        return {
+            "content": [{"type": "text", "text": "工具执行出错：%s" % exc}],
+            "isError": True,
+        }
+
+
+# ---------------------------------------------------------------------------
+# MCP protocol over stdio
+# ---------------------------------------------------------------------------
+
+class Transport:
+    def __init__(self, stdin, stdout):
+        self.stdin = stdin
+        self.stdout = stdout
+        self.mode = None
+
+    def read(self):
+        while True:
+            if self.mode is None:
+                line = self.stdin.readline()
+                if not line:
+                    return None
+                if not line.strip():
+                    continue
+                if line.lower().startswith(b"content-length:"):
+                    self.mode = "framed"
+                    return self._read_framed(first_line=line)
+                self.mode = "lines"
+                return json.loads(line.decode("utf-8"))
+            if self.mode == "lines":
+                line = self.stdin.readline()
+                if not line:
+                    return None
+                if not line.strip():
+                    continue
+                return json.loads(line.decode("utf-8"))
+            return self._read_framed()
+
+    def _read_framed(self, first_line=None):
+        import re as _re
+        length = None
+        line = first_line
+        while True:
+            if line is None:
+                line = self.stdin.readline()
+                if not line:
+                    return None
+            if line in (b"\r\n", b"\n"):
+                break
+            m = _re.match(rb"(?i)content-length:\s*(\d+)", line.strip())
+            if m:
+                length = int(m.group(1))
+            line = None
+        if length is None:
+            return None
+        body = self.stdin.read(length)
+        if not body:
+            return None
+        return json.loads(body.decode("utf-8"))
+
+    def send(self, msg):
+        data = json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if self.mode == "framed":
+            self.stdout.write(("Content-Length: %d\r\n\r\n" % len(data)).encode("ascii"))
+            self.stdout.write(data)
+        else:
+            self.stdout.write(data + b"\n")
+        self.stdout.flush()
+
+
+def handle_message(msg):
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+    msg_id = msg.get("id")
+    if "id" not in msg:
+        return None
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
+    try:
+        if method == "initialize":
+            req_ver = params.get("protocolVersion")
+            ver = req_ver if req_ver in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+            result = {
+                "protocolVersion": ver,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "version": VERSION},
+                "instructions": INSTRUCTIONS,
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": TOOLS}
+        elif method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            result = call_tool(name, args)
+        elif method == "resources/list":
+            result = {"resources": []}
+        elif method == "prompts/list":
+            result = {"prompts": []}
+        elif method == "logging/setLevel":
+            result = {}
+        elif method == "completion/complete":
+            result = {"completion": {"values": [], "total": 0, "hasMore": False}}
+        else:
+            return {
+                "jsonrpc": "2.0", "id": msg_id,
+                "error": {"code": -32601, "message": "Method not found: %s" % method},
+            }
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+    except Exception as exc:
+        log("handle %s failed: %s" % (method, traceback.format_exc()))
+        return {
+            "jsonrpc": "2.0", "id": msg_id,
+            "error": {"code": -32603, "message": str(exc)},
+        }
+
+
+def main():
+    library.init_store()
+    transport = Transport(sys.stdin.buffer, sys.stdout.buffer)
+    while True:
+        try:
+            msg = transport.read()
+        except Exception as exc:
+            log("read failed: %s" % exc)
+            try:
+                transport.send({
+                    "jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32700, "message": "Parse error: %s" % exc},
+                })
+            except Exception:
+                pass
+            continue
+        if msg is None:
+            break
+        if isinstance(msg, list):
+            responses = []
+            for item in msg:
+                resp = handle_message(item)
+                if resp is not None:
+                    responses.append(resp)
+            if responses:
+                transport.send(responses)
+            continue
+        resp = handle_message(msg)
+        if resp is not None:
+            try:
+                transport.send(resp)
+            except Exception as exc:
+                log("send failed: %s" % exc)
+                break
+
+
+if __name__ == "__main__":
+    main()
