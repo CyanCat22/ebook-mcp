@@ -16,7 +16,7 @@ import library
 import weread
 from book_model import (
     DEFAULT_PAGE_CHARS, MAX_PAGE_CHARS, MIN_PAGE_CHARS,
-    clamp_size, effective_toc, format_page,
+    clamp_size, effective_toc, format_page, section_for_page,
 )
 from library import ToolError
 
@@ -29,7 +29,8 @@ INSTRUCTIONS = (
     "或 weread_open_book / weread_read_page / weread_goto_chapter 返回的"
     "正文原样展示在聊天里（保留书眉、分隔线和换行），不要总结、翻译、改写或省略；"
     "用户说“下一页/继续”就调用 read_page 或 weread_read_page(direction=\"next\")，"
-    "说“上一页”用 direction=\"prev\"，说“第 N 页”用 page=N（页码从 1 开始）。"
+    "说“上一页”用 direction=\"prev\"，说“第 N 页”用 page=N（页码从 1 开始）；"
+    "用户说“整章/把整章放出来”时给阅读工具传 whole_chapter=true；"
     "用户说“我的书架/最近在读”时用 unified_shelf（本地 + 微信读书合并）；"
 "查找微信读书里的句子用 weread_search，查看划线和想法用 weread_notes；"
             "看阅读数据用 weread_stats，导出笔记用 weread_export_notes；"
@@ -74,6 +75,32 @@ def requested_size(args, saved):
     return DEFAULT_PAGE_CHARS
 
 
+def _want_whole_chapter(args):
+    for key in ("whole_chapter", "full_chapter"):
+        value = args.get(key)
+        if isinstance(value, bool):
+            if value:
+                return True
+        elif isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on", "是", "整章"):
+            return True
+    return False
+
+
+def _format_whole_section(book, si):
+    sec = book.sections[si]
+    title = (sec.title or "").strip()
+    blocks = sec.blocks or ["（本节没有可显示的文本内容）"]
+    body = "\n\n".join(blocks)
+    if title and not body.startswith("【"):
+        body = "【%s】\n%s" % (title, body)
+    head = "《%s》 第 %d/%d 章 · 整章" % (book.title, si + 1, len(book.sections))
+    if title:
+        head += " · " + title
+    sep = "─" * 24
+    footer = "──── 整章 · 约 %d 字 ────" % sum(len(b) for b in blocks)
+    return "\n".join([head, sep, body, sep, footer])
+
+
 def flip_page(args, save=True):
     book = library.resolve_book(need_str(args, "book"))
     saved = library.STORE.data["progress"].get(book.id, {})
@@ -96,6 +123,31 @@ def flip_page(args, save=True):
     else:
         raise ToolError("direction 只能是 current / next / prev")
     page_arg = opt_int(args, "page")
+    if _want_whole_chapter(args):
+        base_page = page_arg if page_arg is not None else cur
+        base_page = max(1, min(total, base_page))
+        si = section_for_page(starts, base_page)
+        if si is None:
+            si = 0
+        note = ""
+        if page_arg is None and direction == "next":
+            if si + 1 < len(book.sections):
+                si += 1
+                base_page = starts.get(si, 1)
+            else:
+                note = "（已经是最后一章）"
+        elif page_arg is None and direction == "prev":
+            if si > 0:
+                si -= 1
+                base_page = starts.get(si, 1)
+            else:
+                note = "（已经是第一章）"
+        if save:
+            library.save_progress(book, base_page, size)
+        out = _format_whole_section(book, si)
+        if note:
+            out += "\n" + note
+        return book, size, pages, starts, base_page, out
     if page_arg is not None:
         cur = page_arg
     if direction == "next":
@@ -194,12 +246,13 @@ def tool_open_book(args):
     library.save_progress(book, cur, size)
     toc = effective_toc(book)
     pct = int(round(cur / float(total) * 100)) if total else 0
+    whole = _want_whole_chapter(args)
     out = ["《%s》" % book.title]
     if book.author:
         out.append("作者：%s" % book.author)
     out.append(
-        "格式：%s · 共 %d 页 · 当前第 %d 页（%d%%）· 每页 %d 字"
-        % (library.fmt_display(book.fmt), total, cur, pct, size)
+        "格式：%s · 共 %d 页 · 当前第 %d 页（%d%%）· %s"
+        % (library.fmt_display(book.fmt), total, cur, pct, "整章模式" if whole else "每页 %d 字" % size)
     )
     out.append("文件：%s" % book.path)
     out.append("─" * 24)
@@ -214,7 +267,11 @@ def tool_open_book(args):
     else:
         out.append("（本书没有目录信息，可直接按页阅读）")
     out.append("─" * 24)
-    out.append(format_page(book, pages, starts, cur))
+    if whole:
+        si = section_for_page(starts, cur)
+        out.append(_format_whole_section(book, 0 if si is None else si))
+    else:
+        out.append(format_page(book, pages, starts, cur))
     return "\n".join(out)
 
 
@@ -292,6 +349,8 @@ def tool_goto_chapter(args):
     pages, starts = book.paginate(size)
     page = starts.get(si, 1)
     library.save_progress(book, page, size)
+    if _want_whole_chapter(args):
+        return _format_whole_section(book, si)
     return format_page(book, pages, starts, page)
 
 
@@ -469,6 +528,7 @@ TOOLS = [
             "打开一本书：返回书籍信息、目录和当前页正文，可直接作为阅读窗口展示给用户。"
             "book 可以是书架编号、书名关键词或本地文件绝对路径（.epub/.txt/.md/.html）。"
             "默认接着上次读到的位置；可用 page 指定页码（从 1 开始）或 direction=next/prev。"
+            "whole_chapter=true 时返回当前所在章节的整章内容（不分页）。"
             "阅读窗口模式：把返回的正文原样展示给用户，不要总结、翻译或改写。"
         ),
         "inputSchema": {
@@ -477,6 +537,7 @@ TOOLS = [
                 "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
                 "page": {"type": "integer", "description": "可选，起始页码（从 1 开始）"},
                 "direction": {"type": "string", "description": "可选：current / next / prev"},
+                "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认 1500，范围 400–6000）"},
             },
             "required": ["book"],
@@ -488,6 +549,7 @@ TOOLS = [
         "description": (
             "阅读翻页：返回指定页或上一页/下一页的正文，像阅读器一样展示。"
             "direction=next 读下一页，prev 读上一页，current 读当前页；page 指定页码（从 1 开始）。"
+            "whole_chapter=true 时返回整章内容：direction=current 为当前章，next/prev 为下一章/上一章。"
             "会自动保存阅读进度。阅读窗口模式：把返回文本原样展示给用户，不要总结、翻译、改写或省略。"
         ),
         "inputSchema": {
@@ -496,6 +558,7 @@ TOOLS = [
                 "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
                 "direction": {"type": "string", "description": "可选：current / next / prev，默认 current"},
                 "page": {"type": "integer", "description": "可选，指定页码（从 1 开始）"},
+                "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认沿用上次，1500 左右）"},
             },
             "required": ["book"],
@@ -518,13 +581,14 @@ TOOLS = [
         "name": "goto_chapter",
         "description": (
             "跳转到指定章节并返回该章起始页正文。chapter 可以是目录编号（1、2…）或章节标题关键词。"
-            "返回的正文请原样展示给用户，不要总结或改写。"
+            "whole_chapter=true 时返回整章内容。返回的正文请原样展示给用户，不要总结或改写。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
                 "chapter": {"type": "string", "description": "目录编号或章节标题关键词"},
+                "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数"},
             },
             "required": ["book", "chapter"],
@@ -568,6 +632,7 @@ TOOLS = [
             "打开微信读书里的一本书，返回书籍信息、附近目录和当前页正文，可直接作为阅读窗口展示。"
             "book 可以是微信读书书架里的书名关键词或 bookId。默认接着上次本地记录的位置（没有则用微信读书的阅读进度）。"
             "可用 chapter 指定目录序号或章节标题关键词，page 指定该章页码（从 1 开始），"
+            "whole_chapter=true 时一次返回整章内容（忽略分页）；"
             "page_size 指定每页字符数（默认 1500）。只读取该账号本来能看的章节，不绕过付费/会员限制。"
             "阅读窗口模式：把返回的正文原样展示给用户，不要总结、翻译或改写。"
         ),
@@ -577,6 +642,7 @@ TOOLS = [
                 "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
                 "chapter": {"type": "string", "description": "可选，目录序号（1、2…）或章节标题关键词"},
                 "page": {"type": "integer", "description": "可选，该章页码（从 1 开始）"},
+                "whole_chapter": {"type": "boolean", "description": "可选，true 时一次返回整章内容（不分页）"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认 1500）"},
             },
             "required": ["book"],
@@ -588,6 +654,7 @@ TOOLS = [
         "description": (
             "微信读书阅读翻页：返回当前书上一页/下一页/当前页的正文，自动跨章节翻页并保存本地进度。"
             "direction=next 下一页，prev 上一页，current 当前页；page 可指定当前章第几页（从 1 开始）。"
+            "whole_chapter=true 时返回整章内容：direction=current 为当前章，next/prev 为下一章/上一章整章。"
             "阅读窗口模式：把返回的正文原样展示给用户，不要总结、翻译、改写或省略。"
         ),
         "inputSchema": {
@@ -596,6 +663,7 @@ TOOLS = [
                 "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
                 "direction": {"type": "string", "description": "可选：current / next / prev，默认 current"},
                 "page": {"type": "integer", "description": "可选，当前章页码（从 1 开始）"},
+                "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认沿用上次）"},
             },
             "required": ["book"],
@@ -623,13 +691,14 @@ TOOLS = [
         "name": "weread_goto_chapter",
         "description": (
             "跳转到微信读书某本书的指定章节并返回该章起始页正文。chapter 可以是目录序号（1、2…）"
-            "或章节标题关键词。返回的正文请原样展示给用户，不要总结或改写。"
+            "或章节标题关键词；whole_chapter=true 时返回整章内容。返回的正文请原样展示给用户，不要总结或改写。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
                 "chapter": {"type": "string", "description": "目录序号或章节标题关键词"},
+                "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数"},
             },
             "required": ["book", "chapter"],

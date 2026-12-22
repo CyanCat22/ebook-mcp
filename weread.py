@@ -1146,6 +1146,34 @@ def _format_page(book_title, reader, idx, page_no, total_pages, pages):
     return "\n".join([head, sep, pages[page_no - 1], sep, footer])
 
 
+def _want_whole_chapter(args):
+    for key in ("whole_chapter", "full_chapter"):
+        value = args.get(key)
+        if isinstance(value, bool):
+            if value:
+                return True
+        elif isinstance(value, str) and value.strip().lower() in ("1", "true", "yes", "on", "是", "整章"):
+            return True
+    return False
+
+
+def _format_whole_chapter(book, reader, idx, pages):
+    chapters = reader["chapters"]
+    chapter = chapters[idx]
+    title = chapter.get("title") or ""
+    blocks = fetch_chapter_blocks(book, reader, chapter)
+    body = "\n\n".join(blocks)
+    if title and not body.startswith("【"):
+        body = "【%s】\n%s" % (title, body)
+    words = sum(len(b) for b in blocks)
+    head = "《%s》 第 %d/%d 章 · 整章" % (_book_title(reader, book), idx + 1, len(chapters))
+    if title:
+        head += " · " + title
+    sep = "─" * 24
+    footer = "──── 整章 · 共 %d 页 · 约 %d 字 ────" % (len(pages), words)
+    return "\n".join([head, sep, body, sep, footer])
+
+
 def _book_title(reader, book):
     info = reader.get("bookInfo") or {}
     return (info.get("title") or book.get("title") or "未知书名").strip()
@@ -1910,9 +1938,10 @@ def tool_weread_open_book(args):
     lines = ["《%s》" % book_title]
     if author:
         lines.append("作者：%s" % author)
+    whole = _want_whole_chapter(args)
     lines.append(
-        "来源：微信读书 · 共 %d 章 · 当前第 %d 章（本地记录）· 每页 %d 字"
-        % (len(chapters), idx + 1, size)
+        "来源：微信读书 · 共 %d 章 · 当前第 %d 章（本地记录）· %s"
+        % (len(chapters), idx + 1, "整章模式" if whole else "每页 %d 字" % size)
     )
     lines.append("章节：%s" % (chapter.get("title") or ""))
     lines.append("─" * 24)
@@ -1923,7 +1952,10 @@ def tool_weread_open_book(args):
         mark = "▶ " if i == idx else "  "
         lines.append("%s%d. %s" % (mark, i + 1, chapters[i].get("title") or ""))
     lines.append("─" * 24)
-    lines.append(_format_page(book_title, reader, idx, cur_page, total, pages))
+    if whole:
+        lines.append(_format_whole_chapter(book, reader, idx, pages))
+    else:
+        lines.append(_format_page(book_title, reader, idx, cur_page, total, pages))
     if note:
         lines.append(note)
     return "\n".join(lines)
@@ -1944,6 +1976,8 @@ def tool_weread_goto_chapter(args):
     _save_progress(book, reader, idx, page_no, size)
     _prefetch_around(book, reader, idx, page_no)
     _schedule_progress_push(book, reader, idx, page_no, size, pages)
+    if _want_whole_chapter(args):
+        return _format_whole_chapter(book, reader, idx, pages)
     return _format_page(_book_title(reader, book), reader, idx, page_no, len(pages), pages)
 
 
@@ -1981,6 +2015,32 @@ def tool_weread_read_page(args):
         direction = "current"
     else:
         raise ToolError("direction 只能是 current / next / prev")
+    whole = _want_whole_chapter(args)
+    if whole:
+        note = ""
+        if direction == "next":
+            if idx + 1 < len(chapters):
+                idx += 1
+                pages = chapter_pages(book, reader, chapters[idx], size)
+                total = len(pages)
+                cur_page = 1
+            else:
+                note = "（已经是最后一章）"
+        elif direction == "prev":
+            if idx > 0:
+                idx -= 1
+                pages = chapter_pages(book, reader, chapters[idx], size)
+                total = len(pages)
+                cur_page = 1
+            else:
+                note = "（已经是第一章）"
+        _save_progress(book, reader, idx, cur_page, size)
+        _prefetch_around(book, reader, idx, cur_page)
+        _schedule_progress_push(book, reader, idx, cur_page, size, pages)
+        out = _format_whole_chapter(book, reader, idx, pages)
+        if note:
+            out += "\n" + note
+        return out
     page_arg = args.get("page")
     try:
         page_arg_int = int(page_arg) if page_arg not in (None, "") else None

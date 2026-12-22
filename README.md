@@ -87,10 +87,10 @@ EBOOK_MCP_DIRS=/path/to/books:/another/path
 | 工具 | 作用 |
 | --- | --- |
 | `list_books` | 看本地书架：编号、书名、作者、格式、上次读到第几页；可 `query` 关键词筛选 |
-| `open_book` | 打开本地书：书籍信息、目录、当前页正文；可 `page` 指定页码或 `direction=next/prev` |
-| `read_page` | 本地书翻页（`direction=current/next/prev` 或 `page=N`），自动保存阅读进度 |
+| `open_book` | 打开本地书：书籍信息、目录、当前页正文；可 `page` 指定页码或 `direction=next/prev`，`whole_chapter=true` 返回整章 |
+| `read_page` | 本地书翻页（`direction=current/next/prev` 或 `page=N`），自动保存阅读进度；`whole_chapter=true` 返回整章（`next/prev` 切到下/上一章） |
 | `get_toc` | 本地书完整目录（每项带起始页码） |
-| `goto_chapter` | 本地书按目录编号或章节名关键词跳转，返回该章起始页正文 |
+| `goto_chapter` | 本地书按目录编号或章节名关键词跳转，返回该章起始页正文；`whole_chapter=true` 返回整章 |
 | `search_book` | 本地书内搜索，返回页码和上下文片段 |
 | `unified_shelf` | 统一书架：合并本地书与微信读书，按最近阅读排序；`source` 可选 all/local/weread，`query` 筛选，`group` 筛微信读书分组 |
 | `weread_books` | 列微信读书书架（书名、作者、格式、分组、阅读进度），支持 `query` 筛选、`group` 分组筛选 |
@@ -98,10 +98,10 @@ EBOOK_MCP_DIRS=/path/to/books:/another/path
 | `weread_notes` | 微信读书划线、书签和想法：`kind` 可选 all/highlights/bookmarks/thoughts，`query` 筛选 |
 | `weread_stats` | 微信读书阅读统计：书架已读/在读/未读、格式分布、分组统计、累计读完；传 `book` 看单本书阅读人数等 |
 | `weread_export_notes` | 导出划线/书签/想法到本地文件（md/json/txt，默认 `~/Documents/ebook-notes/`） |
-| `weread_open_book` | 打开微信读书里的书：书籍信息、附近目录、当前页正文 |
-| `weread_read_page` | 微信读书翻页（`direction=next/prev/current` 或 `page=N`），自动跨章、保存本地进度 |
+| `weread_open_book` | 打开微信读书里的书：书籍信息、附近目录、当前页正文；`whole_chapter=true` 返回整章 |
+| `weread_read_page` | 微信读书翻页（`direction=next/prev/current` 或 `page=N`），自动跨章、保存本地进度；`whole_chapter=true` 返回整章 |
 | `weread_toc` | 微信读书章节目录，支持按标题关键词 `query` 搜索、`page` 翻页 |
-| `weread_goto_chapter` | 按目录序号或章节标题关键词跳到微信读书章节起始页 |
+| `weread_goto_chapter` | 按目录序号或章节标题关键词跳到微信读书章节起始页；`whole_chapter=true` 返回整章 |
 | `weread_sync` | 进度双向同步：`status` / `pull` / `push` / `on` / `off` |
 | `weread_refresh_cookie` | 从本机 Edge/Chrome 重新提取并验证微信读书 Cookie |
 
