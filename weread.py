@@ -28,7 +28,7 @@ from library import ToolError
 from plain_parsers import html_to_blocks_ex
 from book_model import Section, clamp_size, DEFAULT_PAGE_CHARS, paginate_sections
 from render_style import (
-    STYLE_MARKDOWN, STYLE_PLAIN,
+    STYLE_IMMERSIVE, STYLE_MARKDOWN, STYLE_PLAIN,
     current_style as current_render_style,
     resolve_style as resolve_render_style,
     strip_title_prefix,
@@ -1146,13 +1146,14 @@ def _format_page(book_title, reader, idx, page_no, total_pages, pages):
     title = (chapter.get("title") or "").strip()
     body = pages[page_no - 1]
     style = current_render_style(library.STORE)
-    if style in (STYLE_MARKDOWN, STYLE_PLAIN):
+    if style in (STYLE_MARKDOWN, STYLE_PLAIN, STYLE_IMMERSIVE):
         body = strip_title_prefix(body, title)
     if style == STYLE_MARKDOWN:
-        lines = ["### 《%s》 第 %d/%d 章 · 第 %d/%d 页" % (book_title, idx + 1, total_ch, page_no, total_pages)]
+        lines = ["### 《%s》" % book_title, ""]
+        meta = "> **第 %d/%d 章** · 第 %d/%d 页" % (idx + 1, total_ch, page_no, total_pages)
         if title:
-            lines.append("*%s*" % title)
-        lines += ["", "---", "", body, "", "---", "",
+            meta += " · *%s*" % title
+        lines += ["", meta, "", "---", "", body, "", "---", "",
                   "*第 %d/%d 页%s*" % (page_no, total_pages, " · 本章末页" if page_no >= total_pages else "")]
         return "\n".join(lines)
     if style == STYLE_PLAIN:
@@ -1164,6 +1165,15 @@ def _format_page(book_title, reader, idx, page_no, total_pages, pages):
                 page_no, total_pages, " · 本章末页" if page_no >= total_pages else ""
             ),
         ])
+    if style == STYLE_IMMERSIVE:
+        lines = []
+        if title:
+            lines += [title, ""]
+        lines += [body, ""]
+        if page_no >= total_pages:
+            lines += ["（本章完）", ""]
+        lines.append("%d/%d" % (page_no, total_pages))
+        return "\n".join(lines)
     head = "《%s》 第 %d/%d 章 · 第 %d/%d 页" % (book_title, idx + 1, total_ch, page_no, total_pages)
     if title:
         head += " · " + title
@@ -1207,11 +1217,18 @@ def _format_whole_chapter(book, reader, idx, pages):
     words = sum(len(b) for b in blocks)
     style = current_render_style(library.STORE)
     if style == STYLE_MARKDOWN:
-        lines = ["## 《%s》 第 %d/%d 章 · 整章" % (_book_title(reader, book), idx + 1, len(chapters))]
+        lines = ["## 《%s》" % _book_title(reader, book)]
+        meta = "> **第 %d/%d 章 · 整章**" % (idx + 1, len(chapters))
         if title:
-            lines.append("*%s*" % title)
-        lines += ["", "---", "", body, "", "---", "",
+            meta += " · *%s*" % title
+        lines += ["", meta, "", "---", "", body, "", "---", "",
                   "*整章 · 共 %d 页 · 约 %d 字*" % (len(pages), words)]
+        return "\n".join(lines)
+    if style == STYLE_IMMERSIVE:
+        lines = []
+        if title:
+            lines += [title, ""]
+        lines += [body, "", "（整章 · 约 %d 字）" % words]
         return "\n".join(lines)
     if style == STYLE_PLAIN:
         head = "《%s》 第 %d/%d 章 · 整章" % (_book_title(reader, book), idx + 1, len(chapters))
@@ -1990,10 +2007,43 @@ def tool_weread_open_book(args):
     book_title = _book_title(reader, book)
     info = reader["bookInfo"]
     author = info.get("author") or book.get("author") or ""
+    whole = _want_whole_chapter(args)
+    if style == STYLE_IMMERSIVE:
+        if whole:
+            out = _format_whole_chapter(book, reader, idx, pages)
+        else:
+            out = _format_page(book_title, reader, idx, cur_page, total, pages)
+        if note:
+            out += "\n" + note
+        return out
+    if style == STYLE_MARKDOWN:
+        lines = ["# 《%s》" % book_title, ""]
+        if author:
+            lines.append("> 作者：%s" % author)
+        lines.append(
+            "> 微信读书 · 共 %d 章 · 当前第 %d 章（本地记录）· %s"
+            % (len(chapters), idx + 1, "整章模式" if whole else "每页 %d 字" % size)
+        )
+        lines.append("> 章节：%s" % (chapter.get("title") or ""))
+        lines.append("")
+        lo = max(0, idx - 3)
+        hi = min(len(chapters), idx + 4)
+        lines.append("## 目录（第 %d–%d 项，共 %d 章）" % (lo + 1, hi, len(chapters)))
+        for i in range(lo, hi):
+            mark = "▶ " if i == idx else "  "
+            lines.append("- %s%d. %s" % (mark, i + 1, chapters[i].get("title") or ""))
+        lines += ["", "---", ""]
+        if whole:
+            lines.append(_format_whole_chapter(book, reader, idx, pages))
+        else:
+            lines.append(_format_page(book_title, reader, idx, cur_page, total, pages))
+        if note:
+            lines.append("")
+            lines.append(note)
+        return "\n".join(lines)
     lines = ["《%s》" % book_title]
     if author:
         lines.append("作者：%s" % author)
-    whole = _want_whole_chapter(args)
     lines.append(
         "来源：微信读书 · 共 %d 章 · 当前第 %d 章（本地记录）· %s"
         % (len(chapters), idx + 1, "整章模式" if whole else "每页 %d 字" % size)

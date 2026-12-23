@@ -112,8 +112,9 @@ EBOOK_MCP_DIRS=/path/to/books:/another/path
 阅读工具（本地和微信读书的 `open_book` / `read_page` / `goto_chapter`）支持 `render_style`：
 
 - `classic`（默认）：带 `────` 分隔线和 `【章名】` 的经典输出
-- `markdown`：`###` 标题、`---` 分隔线、斜体页码，适合支持 Markdown 渲染的客户端
-- `plain`：无分隔线、无装饰符的极简纯文本
+- `markdown`：`#` 书名、`>` 引用元信息、`##`/`###` 标题、`---` 分隔线、列表式目录，适合支持 Markdown 渲染的客户端
+- `immersive`（沉浸模式）：隐藏书籍信息、目录、书眉和分隔线，只留章名 + 正文 + 页码
+- `plain`：一行书眉 + 正文 + 页码的极简纯文本
 
 传入 `render_style` 后会记住该选择，之后不传也沿用；传 `classic` 可切回默认。
 

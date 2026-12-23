@@ -3,7 +3,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from render_style import STYLE_MARKDOWN, STYLE_PLAIN, strip_title_prefix
+from render_style import STYLE_IMMERSIVE, STYLE_MARKDOWN, STYLE_PLAIN, strip_title_prefix
 
 
 DEFAULT_PAGE_CHARS = 1500
@@ -148,12 +148,14 @@ def format_page(book, pages, starts, page_no, style="classic"):
     if si is not None and 0 <= si < len(book.sections):
         chap = book.sections[si].title.strip()
     body = pages[page_no - 1]
-    if style in (STYLE_MARKDOWN, STYLE_PLAIN):
+    if style in (STYLE_MARKDOWN, STYLE_PLAIN, STYLE_IMMERSIVE):
         body = strip_title_prefix(body, chap)
     if style == STYLE_MARKDOWN:
-        lines = ["### 《%s》 第 %d/%d 页" % (book.title, page_no, total)]
+        lines = ["### 《%s》" % book.title, ""]
+        meta = "> **第 %d/%d 页**" % (page_no, total)
         if chap:
-            lines.append("*%s*" % chap)
+            meta += " · *%s*" % chap
+        lines.append(meta)
         lines += ["", "---", "", body, "", "---", "",
                   "*第 %d/%d 页%s*" % (page_no, total, " · 本章末页" if page_no >= total else "")]
         return "\n".join(lines)
@@ -166,6 +168,16 @@ def format_page(book, pages, starts, page_no, style="classic"):
                 page_no, total, " · 本章末页" if page_no >= total else ""
             ),
         ])
+    if style == STYLE_IMMERSIVE:
+        lines = []
+        if chap:
+            lines += [chap, ""]
+        lines += [body, ""]
+        if page_no >= total:
+            lines.append("（本章完）")
+            lines.append("")
+        lines.append("%d/%d" % (page_no, total))
+        return "\n".join(lines)
     head = "《%s》 %d/%d 页 · %d%%" % (book.title, page_no, total, pct)
     if chap:
         head += " · " + chap

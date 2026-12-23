@@ -2,6 +2,7 @@
 STYLE_CLASSIC = "classic"
 STYLE_MARKDOWN = "markdown"
 STYLE_PLAIN = "plain"
+STYLE_IMMERSIVE = "immersive"
 
 ALIASES = {
     "classic": STYLE_CLASSIC,
@@ -16,6 +17,10 @@ ALIASES = {
     "纯文本": STYLE_PLAIN,
     "简洁": STYLE_PLAIN,
     "minimal": STYLE_PLAIN,
+    "immersive": STYLE_IMMERSIVE,
+    "沉浸": STYLE_IMMERSIVE,
+    "沉浸模式": STYLE_IMMERSIVE,
+    "阅读模式": STYLE_IMMERSIVE,
 }
 
 
@@ -31,10 +36,15 @@ def normalize_style(value, default=STYLE_CLASSIC):
         return default
     if key in ALIASES:
         return ALIASES[key]
-    for name, style in (("classic", STYLE_CLASSIC), ("markdown", STYLE_MARKDOWN), ("plain", STYLE_PLAIN)):
+    for name, style in (
+        ("classic", STYLE_CLASSIC),
+        ("markdown", STYLE_MARKDOWN),
+        ("immersive", STYLE_IMMERSIVE),
+        ("plain", STYLE_PLAIN),
+    ):
         if name in key:
             return style
-    raise StyleError("render_style 只能是 classic / markdown / plain")
+    raise StyleError("render_style 只能是 classic / markdown / plain / immersive")
 
 
 def current_style(store):

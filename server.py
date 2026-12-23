@@ -20,7 +20,7 @@ from book_model import (
 )
 from library import ToolError
 from render_style import (
-    STYLE_MARKDOWN, STYLE_PLAIN, resolve_style as resolve_render_style,
+    STYLE_IMMERSIVE, STYLE_MARKDOWN, STYLE_PLAIN, resolve_style as resolve_render_style,
 )
 
 SERVER_NAME = "ebook-reader"
@@ -34,7 +34,7 @@ INSTRUCTIONS = (
     "用户说“下一页/继续”就调用 read_page 或 weread_read_page(direction=\"next\")，"
     "说“上一页”用 direction=\"prev\"，说“第 N 页”用 page=N（页码从 1 开始）；"
     "用户说“整章/把整章放出来”时给阅读工具传 whole_chapter=true；"
-    "用户说换渲染风格（Markdown/纯文本/经典）时给阅读工具传 render_style=markdown/plain/classic，不传沿用上次选择的风格；"
+    "用户说换渲染风格（Markdown/沉浸/纯文本/经典）时给阅读工具传 render_style=markdown/immersive/plain/classic，不传沿用上次选择的风格；"
     "用户说“我的书架/最近在读”时用 unified_shelf（本地 + 微信读书合并）；"
 "查找微信读书里的句子用 weread_search，查看划线和想法用 weread_notes；"
             "看阅读数据用 weread_stats，导出笔记用 weread_export_notes；"
@@ -112,10 +112,17 @@ def _format_whole_section(book, si, style="classic"):
     body = "\n\n".join(blocks)
     words = sum(len(b) for b in blocks)
     if style == STYLE_MARKDOWN:
-        lines = ["## 《%s》 第 %d/%d 章 · 整章" % (book.title, si + 1, len(book.sections))]
+        lines = ["## 《%s》" % book.title]
+        meta = "> **第 %d/%d 章 · 整章**" % (si + 1, len(book.sections))
         if title:
-            lines.append("*%s*" % title)
-        lines += ["", "---", "", body, "", "---", "", "*整章 · 约 %d 字*" % words]
+            meta += " · *%s*" % title
+        lines += ["", meta, "", "---", "", body, "", "---", "", "*整章 · 约 %d 字*" % words]
+        return "\n".join(lines)
+    if style == STYLE_IMMERSIVE:
+        lines = []
+        if title:
+            lines += [title, ""]
+        lines += [body, "", "（整章 · 约 %d 字）" % words]
         return "\n".join(lines)
     if style == STYLE_PLAIN:
         head = "《%s》 第 %d/%d 章 · 整章" % (book.title, si + 1, len(book.sections))
@@ -280,6 +287,38 @@ def tool_open_book(args):
     toc = effective_toc(book)
     pct = int(round(cur / float(total) * 100)) if total else 0
     whole = _want_whole_chapter(args)
+    if style == STYLE_IMMERSIVE:
+        if whole:
+            si = section_for_page(starts, cur)
+            return _format_whole_section(book, 0 if si is None else si, style)
+        return format_page(book, pages, starts, cur, style=style)
+    if style == STYLE_MARKDOWN:
+        out = ["# 《%s》" % book.title, ""]
+        if book.author:
+            out.append("> 作者：%s" % book.author)
+        out.append(
+            "> %s · 共 %d 页 · 当前第 %d 页（%d%%）· %s"
+            % (library.fmt_display(book.fmt), total, cur, pct, "整章模式" if whole else "每页 %d 字" % size)
+        )
+        out.append("> 文件：`%s`" % book.path)
+        out.append("")
+        if toc:
+            out.append("## 目录（共 %d 项）" % len(toc))
+            for i, e in enumerate(toc[:40], 1):
+                pg = starts.get(e["section"], 1)
+                indent = "  " * max(0, min(6, int(e.get("depth", 1)) - 1))
+                out.append("- %d. %s%s —— 第 %d 页" % (i, indent, e["title"], pg))
+            if len(toc) > 40:
+                out.append("……还有 %d 项，完整目录用 get_toc 查看" % (len(toc) - 40))
+        else:
+            out.append("（本书没有目录信息，可直接按页阅读）")
+        out += ["", "---", ""]
+        if whole:
+            si = section_for_page(starts, cur)
+            out.append(_format_whole_section(book, 0 if si is None else si, style))
+        else:
+            out.append(format_page(book, pages, starts, cur, style=style))
+        return "\n".join(out)
     out = ["《%s》" % book.title]
     if book.author:
         out.append("作者：%s" % book.author)
@@ -572,7 +611,7 @@ TOOLS = [
                 "page": {"type": "integer", "description": "可选，起始页码（从 1 开始）"},
                 "direction": {"type": "string", "description": "可选：current / next / prev"},
                 "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
-                "render_style": {"type": "string", "description": "可选：classic（默认，带分隔线）/ markdown / plain（极简纯文本）；不传时沿用上次选择"},
+                "render_style": {"type": "string", "description": "可选：classic（默认）/ markdown（标题/引用排版）/ plain（极简纯文本）/ immersive（沉浸模式，无书眉目录分隔线）；不传时沿用上次选择"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认 1500，范围 400–6000）"},
             },
             "required": ["book"],
@@ -594,7 +633,7 @@ TOOLS = [
                 "direction": {"type": "string", "description": "可选：current / next / prev，默认 current"},
                 "page": {"type": "integer", "description": "可选，指定页码（从 1 开始）"},
                 "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
-                "render_style": {"type": "string", "description": "可选：classic（默认，带分隔线）/ markdown / plain（极简纯文本）；不传时沿用上次选择"},
+                "render_style": {"type": "string", "description": "可选：classic（默认）/ markdown（标题/引用排版）/ plain（极简纯文本）/ immersive（沉浸模式，无书眉目录分隔线）；不传时沿用上次选择"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认沿用上次，1500 左右）"},
             },
             "required": ["book"],
@@ -625,7 +664,7 @@ TOOLS = [
                 "book": {"type": "string", "description": "书架编号、书名关键词或文件绝对路径"},
                 "chapter": {"type": "string", "description": "目录编号或章节标题关键词"},
                 "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
-                "render_style": {"type": "string", "description": "可选：classic（默认，带分隔线）/ markdown / plain（极简纯文本）；不传时沿用上次选择"},
+                "render_style": {"type": "string", "description": "可选：classic（默认）/ markdown（标题/引用排版）/ plain（极简纯文本）/ immersive（沉浸模式，无书眉目录分隔线）；不传时沿用上次选择"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数"},
             },
             "required": ["book", "chapter"],
@@ -680,7 +719,7 @@ TOOLS = [
                 "chapter": {"type": "string", "description": "可选，目录序号（1、2…）或章节标题关键词"},
                 "page": {"type": "integer", "description": "可选，该章页码（从 1 开始）"},
                 "whole_chapter": {"type": "boolean", "description": "可选，true 时一次返回整章内容（不分页）"},
-                "render_style": {"type": "string", "description": "可选：classic（默认，带分隔线）/ markdown / plain（极简纯文本）；不传时沿用上次选择"},
+                "render_style": {"type": "string", "description": "可选：classic（默认）/ markdown（标题/引用排版）/ plain（极简纯文本）/ immersive（沉浸模式，无书眉目录分隔线）；不传时沿用上次选择"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认 1500）"},
             },
             "required": ["book"],
@@ -702,7 +741,7 @@ TOOLS = [
                 "direction": {"type": "string", "description": "可选：current / next / prev，默认 current"},
                 "page": {"type": "integer", "description": "可选，当前章页码（从 1 开始）"},
                 "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
-                "render_style": {"type": "string", "description": "可选：classic（默认，带分隔线）/ markdown / plain（极简纯文本）；不传时沿用上次选择"},
+                "render_style": {"type": "string", "description": "可选：classic（默认）/ markdown（标题/引用排版）/ plain（极简纯文本）/ immersive（沉浸模式，无书眉目录分隔线）；不传时沿用上次选择"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数（默认沿用上次）"},
             },
             "required": ["book"],
@@ -738,7 +777,7 @@ TOOLS = [
                 "book": {"type": "string", "description": "微信读书书架里的书名关键词或 bookId"},
                 "chapter": {"type": "string", "description": "目录序号或章节标题关键词"},
                 "whole_chapter": {"type": "boolean", "description": "可选，true 时返回整章内容（不分页）"},
-                "render_style": {"type": "string", "description": "可选：classic（默认，带分隔线）/ markdown / plain（极简纯文本）；不传时沿用上次选择"},
+                "render_style": {"type": "string", "description": "可选：classic（默认）/ markdown（标题/引用排版）/ plain（极简纯文本）/ immersive（沉浸模式，无书眉目录分隔线）；不传时沿用上次选择"},
                 "page_size": {"type": "integer", "description": "可选，每页字符数"},
             },
             "required": ["book", "chapter"],
