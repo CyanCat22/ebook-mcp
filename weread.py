@@ -27,6 +27,12 @@ import weread_cache
 from library import ToolError
 from plain_parsers import html_to_blocks_ex
 from book_model import Section, clamp_size, DEFAULT_PAGE_CHARS, paginate_sections
+from render_style import (
+    STYLE_MARKDOWN, STYLE_PLAIN,
+    current_style as current_render_style,
+    resolve_style as resolve_render_style,
+    strip_title_prefix,
+)
 
 BASE = "https://weread.qq.com"
 UA = (
@@ -1137,7 +1143,27 @@ def _format_page(book_title, reader, idx, page_no, total_pages, pages):
     chapters = reader["chapters"]
     chapter = chapters[idx]
     total_ch = len(chapters)
-    title = chapter.get("title") or ""
+    title = (chapter.get("title") or "").strip()
+    body = pages[page_no - 1]
+    style = current_render_style(library.STORE)
+    if style in (STYLE_MARKDOWN, STYLE_PLAIN):
+        body = strip_title_prefix(body, title)
+    if style == STYLE_MARKDOWN:
+        lines = ["### 《%s》 第 %d/%d 章 · 第 %d/%d 页" % (book_title, idx + 1, total_ch, page_no, total_pages)]
+        if title:
+            lines.append("*%s*" % title)
+        lines += ["", "---", "", body, "", "---", "",
+                  "*第 %d/%d 页%s*" % (page_no, total_pages, " · 本章末页" if page_no >= total_pages else "")]
+        return "\n".join(lines)
+    if style == STYLE_PLAIN:
+        head = "《%s》 第 %d/%d 章 · 第 %d/%d 页" % (book_title, idx + 1, total_ch, page_no, total_pages)
+        if title:
+            head += " · " + title
+        return "\n".join([
+            head, "", body, "", "（第 %d/%d 页%s）" % (
+                page_no, total_pages, " · 本章末页" if page_no >= total_pages else ""
+            ),
+        ])
     head = "《%s》 第 %d/%d 章 · 第 %d/%d 页" % (book_title, idx + 1, total_ch, page_no, total_pages)
     if title:
         head += " · " + title
@@ -1157,15 +1183,43 @@ def _want_whole_chapter(args):
     return False
 
 
+def _resolve_style(args):
+    try:
+        return resolve_render_style(args, library.STORE)
+    except ValueError as exc:
+        raise ToolError(str(exc))
+
+
+def _style_sep(style):
+    if style == STYLE_MARKDOWN:
+        return "---"
+    if style == STYLE_PLAIN:
+        return ""
+    return "─" * 24
+
+
 def _format_whole_chapter(book, reader, idx, pages):
     chapters = reader["chapters"]
     chapter = chapters[idx]
-    title = chapter.get("title") or ""
+    title = (chapter.get("title") or "").strip()
     blocks = fetch_chapter_blocks(book, reader, chapter)
     body = "\n\n".join(blocks)
+    words = sum(len(b) for b in blocks)
+    style = current_render_style(library.STORE)
+    if style == STYLE_MARKDOWN:
+        lines = ["## 《%s》 第 %d/%d 章 · 整章" % (_book_title(reader, book), idx + 1, len(chapters))]
+        if title:
+            lines.append("*%s*" % title)
+        lines += ["", "---", "", body, "", "---", "",
+                  "*整章 · 共 %d 页 · 约 %d 字*" % (len(pages), words)]
+        return "\n".join(lines)
+    if style == STYLE_PLAIN:
+        head = "《%s》 第 %d/%d 章 · 整章" % (_book_title(reader, book), idx + 1, len(chapters))
+        if title:
+            head += " · " + title
+        return "\n".join([head, "", body, "", "（整章 · 约 %d 字）" % words])
     if title and not body.startswith("【"):
         body = "【%s】\n%s" % (title, body)
-    words = sum(len(b) for b in blocks)
     head = "《%s》 第 %d/%d 章 · 整章" % (_book_title(reader, book), idx + 1, len(chapters))
     if title:
         head += " · " + title
@@ -1849,6 +1903,7 @@ def tool_weread_toc(args):
 
 def tool_weread_open_book(args):
     book = resolve_book(str(args.get("book") or ""))
+    style = _resolve_style(args)
     reader = get_reader(book)
     chapters = reader["chapters"]
     saved = _load_progress(book)
@@ -1944,14 +1999,14 @@ def tool_weread_open_book(args):
         % (len(chapters), idx + 1, "整章模式" if whole else "每页 %d 字" % size)
     )
     lines.append("章节：%s" % (chapter.get("title") or ""))
-    lines.append("─" * 24)
+    lines.append(_style_sep(style))
     lo = max(0, idx - 3)
     hi = min(len(chapters), idx + 4)
     lines.append("目录（第 %d–%d 项，共 %d 章）" % (lo + 1, hi, len(chapters)))
     for i in range(lo, hi):
         mark = "▶ " if i == idx else "  "
         lines.append("%s%d. %s" % (mark, i + 1, chapters[i].get("title") or ""))
-    lines.append("─" * 24)
+    lines.append(_style_sep(style))
     if whole:
         lines.append(_format_whole_chapter(book, reader, idx, pages))
     else:
@@ -1963,6 +2018,7 @@ def tool_weread_open_book(args):
 
 def tool_weread_goto_chapter(args):
     book = resolve_book(str(args.get("book") or ""))
+    style = _resolve_style(args)
     chapter = args.get("chapter")
     if chapter in (None, ""):
         raise ToolError("缺少 chapter 参数（目录序号或章节标题关键词）")
@@ -1983,6 +2039,7 @@ def tool_weread_goto_chapter(args):
 
 def tool_weread_read_page(args):
     book = resolve_book(str(args.get("book") or ""))
+    style = _resolve_style(args)
     reader = get_reader(book)
     chapters = reader["chapters"]
     saved = _load_progress(book)

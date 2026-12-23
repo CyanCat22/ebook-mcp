@@ -3,6 +3,8 @@ import hashlib
 import re
 from pathlib import Path
 
+from render_style import STYLE_MARKDOWN, STYLE_PLAIN, strip_title_prefix
+
 
 DEFAULT_PAGE_CHARS = 1500
 MIN_PAGE_CHARS = 400
@@ -138,13 +140,32 @@ def section_for_page(starts, page_no):
     return best
 
 
-def format_page(book, pages, starts, page_no):
+def format_page(book, pages, starts, page_no, style="classic"):
     total = len(pages)
     pct = int(round(page_no / float(total) * 100)) if total else 0
     si = section_for_page(starts, page_no)
     chap = ""
     if si is not None and 0 <= si < len(book.sections):
         chap = book.sections[si].title.strip()
+    body = pages[page_no - 1]
+    if style in (STYLE_MARKDOWN, STYLE_PLAIN):
+        body = strip_title_prefix(body, chap)
+    if style == STYLE_MARKDOWN:
+        lines = ["### 《%s》 第 %d/%d 页" % (book.title, page_no, total)]
+        if chap:
+            lines.append("*%s*" % chap)
+        lines += ["", "---", "", body, "", "---", "",
+                  "*第 %d/%d 页%s*" % (page_no, total, " · 本章末页" if page_no >= total else "")]
+        return "\n".join(lines)
+    if style == STYLE_PLAIN:
+        head = "《%s》 第 %d/%d 页" % (book.title, page_no, total)
+        if chap:
+            head += " · " + chap
+        return "\n".join([
+            head, "", body, "", "（第 %d/%d 页%s）" % (
+                page_no, total, " · 本章末页" if page_no >= total else ""
+            ),
+        ])
     head = "《%s》 %d/%d 页 · %d%%" % (book.title, page_no, total, pct)
     if chap:
         head += " · " + chap
@@ -152,7 +173,7 @@ def format_page(book, pages, starts, page_no):
     footer = "──── 第 %d/%d 页%s ────" % (
         page_no, total, " · 已读完" if page_no >= total else ""
     )
-    return "\n".join([head, sep, pages[page_no - 1], sep, footer])
+    return "\n".join([head, sep, body, sep, footer])
 
 
 def clamp_size(value):

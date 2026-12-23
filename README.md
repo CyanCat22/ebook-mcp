@@ -107,6 +107,16 @@ EBOOK_MCP_DIRS=/path/to/books:/another/path
 
 阅读进度保存在 `~/.config/ebook-mcp/state.json`（可用 `EBOOK_MCP_STATE_DIR` 改目录）。
 
+### 渲染风格
+
+阅读工具（本地和微信读书的 `open_book` / `read_page` / `goto_chapter`）支持 `render_style`：
+
+- `classic`（默认）：带 `────` 分隔线和 `【章名】` 的经典输出
+- `markdown`：`###` 标题、`---` 分隔线、斜体页码，适合支持 Markdown 渲染的客户端
+- `plain`：无分隔线、无装饰符的极简纯文本
+
+传入 `render_style` 后会记住该选择，之后不传也沿用；传 `classic` 可切回默认。
+
 ## 微信读书 Cookie 与隐私
 
 1. Cookie 文件：`~/.config/ebook-mcp/weread-cookie.txt`，内容为请求头里的 Cookie 值（`wr_vid=...; wr_skey=...` 等），权限 `600`。
