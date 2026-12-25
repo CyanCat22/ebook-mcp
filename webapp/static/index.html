@@ -33,7 +33,7 @@
         <div class="topbar-actions">
           <span class="status-dot"></span>
           <span class="status-text">本地服务</span>
-          <button id="roleBtn" class="icon-btn" type="button" title="定制对话角色名称和头像">角色</button>
+          <button id="roleBtn" class="icon-btn" type="button" title="定制顶栏标题、角色名称和头像">定制</button>
           <button id="themeToggle" class="icon-btn" type="button" title="切换深色/浅色">深色</button>
         </div>
       </header>
@@ -56,8 +56,12 @@
   <div class="modal-mask" id="roleModal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="roleModalTitle">
       <div class="modal-head">
-        <div class="modal-title" id="roleModalTitle">对话角色定制</div>
+        <div class="modal-title" id="roleModalTitle">界面定制</div>
         <button type="button" class="modal-close" id="roleClose" aria-label="关闭">×</button>
+      </div>
+      <div class="role-group">
+        <div class="role-group-title">顶栏标题</div>
+        <label class="field-row"><span>标题</span><input id="topTitleInput" type="text" maxlength="40" placeholder="微信读书阅读窗口"></label>
       </div>
       <div class="role-group">
         <div class="role-group-title">我的角色</div>

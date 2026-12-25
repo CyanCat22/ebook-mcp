@@ -250,7 +250,10 @@ button, input { font: inherit; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
+
+.topbar-book:hover { color: var(--accent); }
 
 .topbar-sub {
   color: var(--muted);

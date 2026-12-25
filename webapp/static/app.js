@@ -5,6 +5,8 @@
   const HISTORY_KEY = "weread-reader-command-history-v1";
   const THEME_KEY = "weread-reader-theme-v2";
   const ROLES_KEY = "weread-reader-roles-v1";
+  const TITLE_KEY = "weread-reader-top-title-v1";
+  const DEFAULT_TITLE = "微信读书阅读窗口";
   const MAX_MESSAGES = 160;
   const DEFAULT_ROLES = {
     user: { name: "我", avatar: "我" },
@@ -28,6 +30,7 @@
     roleBtn: document.getElementById("roleBtn"),
     roleModal: document.getElementById("roleModal"),
     roleClose: document.getElementById("roleClose"),
+    topTitleInput: document.getElementById("topTitleInput"),
     roleUserName: document.getElementById("roleUserName"),
     roleUserAvatar: document.getElementById("roleUserAvatar"),
     roleAssistantName: document.getElementById("roleAssistantName"),
@@ -45,6 +48,7 @@
   let historyIndex = -1;
   let loadingEl = null;
   let roles = { user: Object.assign({}, DEFAULT_ROLES.user), assistant: Object.assign({}, DEFAULT_ROLES.assistant) };
+  let customTitle = DEFAULT_TITLE;
 
   function nowTime() {
     const d = new Date();
@@ -196,7 +200,22 @@
     try { localStorage.setItem(ROLES_KEY, JSON.stringify(roles)); } catch (e) {}
   }
 
+  function loadTitle() {
+    customTitle = DEFAULT_TITLE;
+    try {
+      const raw = localStorage.getItem(TITLE_KEY);
+      if (raw && raw.trim()) customTitle = raw.trim().slice(0, 40);
+    } catch (e) {}
+  }
+
+  function saveTitle(value) {
+    const v = String(value || "").trim().slice(0, 40);
+    customTitle = v || DEFAULT_TITLE;
+    try { localStorage.setItem(TITLE_KEY, customTitle); } catch (e) {}
+  }
+
   function fillRoleModal() {
+    els.topTitleInput.value = customTitle;
     els.roleUserName.value = roles.user.name;
     els.roleUserAvatar.value = roles.user.avatar;
     els.roleAssistantName.value = roles.assistant.name;
@@ -214,24 +233,29 @@
   }
 
   function saveRoleModal() {
+    const titleValue = (els.topTitleInput.value || "").trim();
     const uName = (els.roleUserName.value || "").trim();
     const uAvatar = (els.roleUserAvatar.value || "").trim();
     const aName = (els.roleAssistantName.value || "").trim();
     const aAvatar = (els.roleAssistantAvatar.value || "").trim();
+    saveTitle(titleValue);
     roles.user.name = (uName || DEFAULT_ROLES.user.name).slice(0, 20);
     roles.user.avatar = uAvatar || DEFAULT_ROLES.user.avatar;
     roles.assistant.name = (aName || DEFAULT_ROLES.assistant.name).slice(0, 20);
     roles.assistant.avatar = aAvatar || DEFAULT_ROLES.assistant.avatar;
     saveRoles();
     closeRoleModal();
+    updateHeader();
     renderMessages();
   }
 
   function resetRoles() {
+    saveTitle(DEFAULT_TITLE);
     roles.user = Object.assign({}, DEFAULT_ROLES.user);
     roles.assistant = Object.assign({}, DEFAULT_ROLES.assistant);
     saveRoles();
     fillRoleModal();
+    updateHeader();
     renderMessages();
   }
 
@@ -432,7 +456,8 @@
   }
 
   function updateHeader() {
-    els.currentTitle.textContent = "微信读书阅读窗口";
+    els.currentTitle.textContent = customTitle || DEFAULT_TITLE;
+    els.currentTitle.title = "点击修改顶栏标题";
     if (currentBook) {
       const item = shelfBooks.find(function (b) { return b.bookId === currentBook.bookId; });
       const parts = [];
@@ -442,6 +467,7 @@
     } else {
       els.currentSub.textContent = "输入文字命令开始阅读 · 渲染 " + renderStyle;
     }
+    document.title = customTitle || DEFAULT_TITLE;
   }
 
   function renderShelf() {
@@ -601,10 +627,12 @@
 
   function init() {
     initTheme();
+    loadTitle();
     loadRoles();
     loadHistory();
     loadMessages();
     loadShelf();
+    els.currentTitle.addEventListener("click", openRoleModal);
     els.roleBtn.addEventListener("click", openRoleModal);
     els.roleClose.addEventListener("click", closeRoleModal);
     els.roleSave.addEventListener("click", saveRoleModal);
