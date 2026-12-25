@@ -3,8 +3,13 @@
 
   const STORAGE_KEY = "weread-reader-messages-v1";
   const HISTORY_KEY = "weread-reader-command-history-v1";
-  const THEME_KEY = "weread-reader-theme";
+  const THEME_KEY = "weread-reader-theme-v2";
+  const ROLES_KEY = "weread-reader-roles-v1";
   const MAX_MESSAGES = 160;
+  const DEFAULT_ROLES = {
+    user: { name: "我", avatar: "我" },
+    assistant: { name: "微信读书", avatar: "读" },
+  };
   const WELCOME_TEXT = "欢迎使用微信读书阅读窗口。这里不接 AI，只负责把你的微信读书书架和正文按聊天消息流的方式展示出来。\n\n先点左侧书架，或输入：\n打开 书名\n\n输入“帮助”查看全部文字命令。";
 
   const els = {
@@ -20,6 +25,15 @@
     commandInput: document.getElementById("commandInput"),
     sendBtn: document.getElementById("sendBtn"),
     themeToggle: document.getElementById("themeToggle"),
+    roleBtn: document.getElementById("roleBtn"),
+    roleModal: document.getElementById("roleModal"),
+    roleClose: document.getElementById("roleClose"),
+    roleUserName: document.getElementById("roleUserName"),
+    roleUserAvatar: document.getElementById("roleUserAvatar"),
+    roleAssistantName: document.getElementById("roleAssistantName"),
+    roleAssistantAvatar: document.getElementById("roleAssistantAvatar"),
+    roleReset: document.getElementById("roleReset"),
+    roleSave: document.getElementById("roleSave"),
   };
 
   let messages = [];
@@ -30,6 +44,7 @@
   let commandHistory = [];
   let historyIndex = -1;
   let loadingEl = null;
+  let roles = { user: Object.assign({}, DEFAULT_ROLES.user), assistant: Object.assign({}, DEFAULT_ROLES.assistant) };
 
   function nowTime() {
     const d = new Date();
@@ -156,6 +171,86 @@
     });
   }
 
+  function loadRoles() {
+    roles = {
+      user: Object.assign({}, DEFAULT_ROLES.user),
+      assistant: Object.assign({}, DEFAULT_ROLES.assistant),
+    };
+    try {
+      const raw = localStorage.getItem(ROLES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          for (const key of ["user", "assistant"]) {
+            if (parsed[key] && typeof parsed[key] === "object") {
+              if (typeof parsed[key].name === "string" && parsed[key].name.trim()) roles[key].name = parsed[key].name.trim().slice(0, 20);
+              if (typeof parsed[key].avatar === "string" && parsed[key].avatar.trim()) roles[key].avatar = parsed[key].avatar.trim();
+            }
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  function saveRoles() {
+    try { localStorage.setItem(ROLES_KEY, JSON.stringify(roles)); } catch (e) {}
+  }
+
+  function fillRoleModal() {
+    els.roleUserName.value = roles.user.name;
+    els.roleUserAvatar.value = roles.user.avatar;
+    els.roleAssistantName.value = roles.assistant.name;
+    els.roleAssistantAvatar.value = roles.assistant.avatar;
+  }
+
+  function openRoleModal() {
+    fillRoleModal();
+    els.roleModal.hidden = false;
+    els.roleUserName.focus();
+  }
+
+  function closeRoleModal() {
+    els.roleModal.hidden = true;
+  }
+
+  function saveRoleModal() {
+    const uName = (els.roleUserName.value || "").trim();
+    const uAvatar = (els.roleUserAvatar.value || "").trim();
+    const aName = (els.roleAssistantName.value || "").trim();
+    const aAvatar = (els.roleAssistantAvatar.value || "").trim();
+    roles.user.name = (uName || DEFAULT_ROLES.user.name).slice(0, 20);
+    roles.user.avatar = uAvatar || DEFAULT_ROLES.user.avatar;
+    roles.assistant.name = (aName || DEFAULT_ROLES.assistant.name).slice(0, 20);
+    roles.assistant.avatar = aAvatar || DEFAULT_ROLES.assistant.avatar;
+    saveRoles();
+    closeRoleModal();
+    renderMessages();
+  }
+
+  function resetRoles() {
+    roles.user = Object.assign({}, DEFAULT_ROLES.user);
+    roles.assistant = Object.assign({}, DEFAULT_ROLES.assistant);
+    saveRoles();
+    fillRoleModal();
+    renderMessages();
+  }
+
+  function renderAvatar(el, roleKey) {
+    el.textContent = "";
+    const avatar = (roles[roleKey] && roles[roleKey].avatar) || DEFAULT_ROLES[roleKey].avatar;
+    if (/^(https?:\/\/|data:image\/)/i.test(avatar)) {
+      const img = document.createElement("img");
+      img.src = avatar;
+      img.alt = "";
+      img.onerror = function () {
+        el.textContent = Array.from(roles[roleKey].name || DEFAULT_ROLES[roleKey].name)[0] || "读";
+      };
+      el.appendChild(img);
+    } else {
+      el.textContent = Array.from(avatar).slice(0, 2).join("");
+    }
+  }
+
   function buildAssistantMessage(msg) {
     const row = document.createElement("div");
     row.className = "msg assistant";
@@ -163,7 +258,7 @@
 
     const avatar = document.createElement("div");
     avatar.className = "avatar";
-    avatar.textContent = "读";
+    renderAvatar(avatar, "assistant");
 
     const main = document.createElement("div");
     main.className = "assistant-main";
@@ -172,7 +267,7 @@
     roleRow.className = "role-row";
     const roleName = document.createElement("span");
     roleName.className = "role-name";
-    roleName.textContent = msg.welcome ? "阅读窗口" : "微信读书";
+    roleName.textContent = roles.assistant.name || DEFAULT_ROLES.assistant.name;
     roleRow.appendChild(roleName);
     if (msg.time) {
       const stamp = document.createElement("span");
@@ -203,10 +298,36 @@
   function buildUserMessage(msg) {
     const row = document.createElement("div");
     row.className = "msg user";
+
+    const main = document.createElement("div");
+    main.className = "user-main";
+
+    const roleRow = document.createElement("div");
+    roleRow.className = "role-row";
+    const roleName = document.createElement("span");
+    roleName.className = "role-name";
+    roleName.textContent = roles.user.name || DEFAULT_ROLES.user.name;
+    roleRow.appendChild(roleName);
+    if (msg.time) {
+      const stamp = document.createElement("span");
+      stamp.className = "stamp";
+      stamp.textContent = msg.time;
+      roleRow.appendChild(stamp);
+    }
+
     const bubble = document.createElement("div");
     bubble.className = "bubble";
     bubble.textContent = msg.text || "";
-    row.appendChild(bubble);
+
+    main.appendChild(roleRow);
+    main.appendChild(bubble);
+
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    renderAvatar(avatar, "user");
+
+    row.appendChild(main);
+    row.appendChild(avatar);
     return row;
   }
 
@@ -278,14 +399,14 @@
     row.className = "msg assistant loading";
     const avatar = document.createElement("div");
     avatar.className = "avatar";
-    avatar.textContent = "读";
+    renderAvatar(avatar, "assistant");
     const main = document.createElement("div");
     main.className = "assistant-main";
     const roleRow = document.createElement("div");
     roleRow.className = "role-row";
     const roleName = document.createElement("span");
     roleName.className = "role-name";
-    roleName.textContent = "微信读书";
+    roleName.textContent = roles.assistant.name || DEFAULT_ROLES.assistant.name;
     roleRow.appendChild(roleName);
     const bubble = document.createElement("div");
     bubble.className = "bubble plain";
@@ -311,16 +432,14 @@
   }
 
   function updateHeader() {
+    els.currentTitle.textContent = "微信读书阅读窗口";
     if (currentBook) {
-      els.currentTitle.textContent = "《" + (currentBook.title || "微信读书") + "》";
       const item = shelfBooks.find(function (b) { return b.bookId === currentBook.bookId; });
       const parts = [];
-      if (item && item.author) parts.push(item.author);
       if (item) parts.push("已读 " + (item.progress || 0) + "%");
       parts.push("渲染 " + renderStyle);
       els.currentSub.textContent = parts.join(" · ");
     } else {
-      els.currentTitle.textContent = "微信读书阅读窗口";
       els.currentSub.textContent = "输入文字命令开始阅读 · 渲染 " + renderStyle;
     }
   }
@@ -465,9 +584,9 @@
   }
 
   function initTheme() {
-    let theme = "dark";
-    try { theme = localStorage.getItem(THEME_KEY) || "dark"; } catch (e) {}
-    setTheme(theme === "light" ? "light" : "dark");
+    let theme = "light";
+    try { theme = localStorage.getItem(THEME_KEY) || "light"; } catch (e) {}
+    setTheme(theme === "dark" ? "dark" : "light");
     els.themeToggle.addEventListener("click", function () {
       const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
       setTheme(next);
@@ -482,9 +601,20 @@
 
   function init() {
     initTheme();
+    loadRoles();
     loadHistory();
     loadMessages();
     loadShelf();
+    els.roleBtn.addEventListener("click", openRoleModal);
+    els.roleClose.addEventListener("click", closeRoleModal);
+    els.roleSave.addEventListener("click", saveRoleModal);
+    els.roleReset.addEventListener("click", resetRoles);
+    els.roleModal.addEventListener("click", function (ev) {
+      if (ev.target === els.roleModal) closeRoleModal();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !els.roleModal.hidden) closeRoleModal();
+    });
     els.composer.addEventListener("submit", function (ev) {
       ev.preventDefault();
       sendCommand(els.commandInput.value);

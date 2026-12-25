@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -33,7 +33,8 @@
         <div class="topbar-actions">
           <span class="status-dot"></span>
           <span class="status-text">本地服务</span>
-          <button id="themeToggle" class="icon-btn" type="button" title="切换深色/浅色">浅色</button>
+          <button id="roleBtn" class="icon-btn" type="button" title="定制对话角色名称和头像">角色</button>
+          <button id="themeToggle" class="icon-btn" type="button" title="切换深色/浅色">深色</button>
         </div>
       </header>
 
@@ -50,6 +51,30 @@
         <div class="composer-hint">文字命令模式，不接 AI；输入“帮助”查看全部命令；↑↓ 可切换历史命令</div>
       </form>
     </main>
+  </div>
+
+  <div class="modal-mask" id="roleModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="roleModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="roleModalTitle">对话角色定制</div>
+        <button type="button" class="modal-close" id="roleClose" aria-label="关闭">×</button>
+      </div>
+      <div class="role-group">
+        <div class="role-group-title">我的角色</div>
+        <label class="field-row"><span>名称</span><input id="roleUserName" type="text" maxlength="20" placeholder="我"></label>
+        <label class="field-row"><span>头像</span><input id="roleUserAvatar" type="text" maxlength="200" placeholder="文字 / 表情，或图片 URL"></label>
+      </div>
+      <div class="role-group">
+        <div class="role-group-title">阅读窗口角色</div>
+        <label class="field-row"><span>名称</span><input id="roleAssistantName" type="text" maxlength="20" placeholder="微信读书"></label>
+        <label class="field-row"><span>头像</span><input id="roleAssistantAvatar" type="text" maxlength="200" placeholder="文字 / 表情，或图片 URL"></label>
+      </div>
+      <div class="role-hint">头像支持 1–2 个字符 / 表情，或 http(s) 图片地址。</div>
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn" id="roleReset">恢复默认</button>
+        <button type="button" class="primary-btn" id="roleSave">保存</button>
+      </div>
+    </div>
   </div>
   <script src="/static/app.js"></script>
 </body>
