@@ -100,10 +100,33 @@ def need_book():
     return book
 
 
+def _is_auth_error(exc):
+    if isinstance(exc, weread.WeReadSessionError):
+        return True
+    s = str(exc or "")
+    return any(h in s for h in ("登录已失效", "登录超时", "Cookie", "errCode -2012", "errCode -2010", "errCode -2013"))
+
+
+def sync_error_text():
+    try:
+        failed = []
+        for _bid, st in (weread._SYNC_STATUS or {}).items():
+            if isinstance(st, dict) and not st.get("ok"):
+                failed.append(st)
+        if failed:
+            failed.sort(key=lambda st: int(st.get("at") or 0), reverse=True)
+            return failed[0].get("error") or "微信读书进度同步失败"
+    except Exception:
+        pass
+    return ""
+
+
 def shelf_payload():
     try:
         books, progress = weread.get_shelf()
         _groups, book_groups = weread.get_shelf_groups()
+        warning = weread.shelf_warning()
+        warning_type = "auth" if warning and any(h in warning for h in ("登录已失效", "登录超时", "Cookie", "errCode -2012", "errCode -2010", "errCode -2013")) else ("shelf" if warning else "")
         items = []
         for b in books:
             bid = b.get("bookId")
@@ -126,14 +149,22 @@ def shelf_payload():
             "books": items,
             "currentBook": ({"bookId": cur.get("bookId"), "title": cur.get("title") or ""} if cur else None),
             "renderStyle": current_style_value(),
+            "warning": warning,
+            "warningType": warning_type,
+            "syncError": sync_error_text(),
         }
     except Exception as exc:
+        auth = _is_auth_error(exc)
         return {
             "ok": False,
             "error": str(exc),
+            "errorType": "auth" if auth else "shelf",
             "books": [],
             "currentBook": None,
             "renderStyle": current_style_value(),
+            "warning": "",
+            "warningType": "",
+            "syncError": sync_error_text(),
         }
 
 
@@ -354,24 +385,37 @@ def command_response(raw):
         result["renderStyle"] = current_style_value()
         book = get_current_book()
         result["currentBook"] = ({"bookId": book.get("bookId"), "title": book.get("title") or ""} if book else None)
+        result.setdefault("syncError", sync_error_text())
         return result
     except ToolError as exc:
         book = get_current_book()
+        err_text = str(exc)
+        if _is_auth_error(exc):
+            err_type = "auth"
+        elif re.search(r"(同步|拉取|推送)", str(raw or "")) or re.search(r"(进度同步|同步失败|推送失败|拉取失败)", err_text):
+            err_type = "sync"
+        else:
+            err_type = "command"
         return {
             "ok": False,
-            "text": str(exc),
+            "text": err_text,
+            "errorType": err_type,
             "clear": False,
             "renderStyle": current_style_value(),
             "currentBook": ({"bookId": book.get("bookId"), "title": book.get("title") or ""} if book else None),
+            "syncError": sync_error_text(),
         }
     except Exception as exc:
         book = get_current_book()
+        err_type = "auth" if _is_auth_error(exc) else ("sync" if re.search(r"(同步|拉取|推送)", str(raw or "")) else "command")
         return {
             "ok": False,
             "text": "执行命令时出错：%s" % exc,
+            "errorType": err_type,
             "clear": False,
             "renderStyle": current_style_value(),
             "currentBook": ({"bookId": book.get("bookId"), "title": book.get("title") or ""} if book else None),
+            "syncError": sync_error_text(),
         }
 
 

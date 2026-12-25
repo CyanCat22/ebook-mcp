@@ -38,11 +38,20 @@
         </div>
       </header>
 
+      <div class="alert-banner" id="alertBanner" hidden>
+        <span class="alert-text" id="alertText"></span>
+        <button type="button" class="alert-close" id="alertClose" aria-label="关闭提示">×</button>
+      </div>
+
       <section class="messages-wrap" id="messagesWrap">
         <div class="messages" id="messages"></div>
       </section>
 
       <form class="composer" id="composer">
+        <div class="quick-actions">
+          <button type="button" class="quick-btn" id="btnNextPage" title="读取下一页并追加到消息流">下一页</button>
+          <button type="button" class="quick-btn" id="btnNextChapter" title="跳到下一章开头并追加到消息流">下一章</button>
+        </div>
         <div class="composer-box">
           <input id="commandInput" type="text" autocomplete="off" spellcheck="false"
                  placeholder="输入命令：下一页 / 上一页 / 第3章 / 目录 / 搜索 关键词 / 帮助">

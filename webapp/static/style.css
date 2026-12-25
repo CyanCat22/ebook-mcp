@@ -214,6 +214,29 @@ button, input { font: inherit; }
   text-align: center;
 }
 
+/* shelf skeleton while loading */
+.book-skeleton {
+  padding: 10px;
+  margin-bottom: 4px;
+  border-radius: 9px;
+}
+
+.sk-line {
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--panel) 25%, var(--panel-2) 37%, var(--panel) 63%);
+  background-size: 400% 100%;
+  animation: skeleton-pulse 1.4s ease infinite;
+}
+
+.sk-title { height: 12px; width: 78%; margin-bottom: 8px; }
+.sk-meta { height: 9px; width: 56%; margin-bottom: 8px; opacity: 0.85; }
+.sk-bar { height: 3px; width: 92%; opacity: 0.7; }
+
+@keyframes skeleton-pulse {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
 .empty-shelf {
   color: var(--muted);
   padding: 20px 10px;
@@ -293,6 +316,57 @@ button, input { font: inherit; }
 }
 
 .icon-btn:hover { background: var(--panel-hover); }
+
+/* top alert banner */
+.alert-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.alert-banner[hidden] { display: none; }
+
+.alert-banner.auth, .alert-banner.shelf {
+  background: var(--danger-soft);
+  border-bottom-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--text);
+}
+
+.alert-banner.sync {
+  background: rgba(245, 158, 11, 0.13);
+  border-bottom-color: rgba(245, 158, 11, 0.4);
+  color: var(--text);
+}
+
+.alert-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alert-close {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.alert-close:hover { opacity: 1; }
 
 .messages-wrap {
   flex: 1;
@@ -630,6 +704,37 @@ button, input { font: inherit; }
   padding: 12px 24px 14px;
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 86%, var(--panel) 14%);
+}
+
+.quick-actions {
+  max-width: 880px;
+  margin: 0 auto 8px;
+  padding: 0 4px;
+  display: flex;
+  gap: 8px;
+}
+
+.quick-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.quick-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.quick-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .composer-box {

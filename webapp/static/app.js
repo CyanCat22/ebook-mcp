@@ -21,11 +21,16 @@
     bookList: document.getElementById("bookList"),
     currentTitle: document.getElementById("currentTitle"),
     currentSub: document.getElementById("currentSub"),
+    alertBanner: document.getElementById("alertBanner"),
+    alertText: document.getElementById("alertText"),
+    alertClose: document.getElementById("alertClose"),
     messagesWrap: document.getElementById("messagesWrap"),
     messages: document.getElementById("messages"),
     composer: document.getElementById("composer"),
     commandInput: document.getElementById("commandInput"),
     sendBtn: document.getElementById("sendBtn"),
+    btnNextPage: document.getElementById("btnNextPage"),
+    btnNextChapter: document.getElementById("btnNextChapter"),
     themeToggle: document.getElementById("themeToggle"),
     roleBtn: document.getElementById("roleBtn"),
     roleModal: document.getElementById("roleModal"),
@@ -49,6 +54,59 @@
   let loadingEl = null;
   let roles = { user: Object.assign({}, DEFAULT_ROLES.user), assistant: Object.assign({}, DEFAULT_ROLES.assistant) };
   let customTitle = DEFAULT_TITLE;
+  let dismissedAlertKey = "";
+
+  function showBanner(text, type, force) {
+    if (!text) return;
+    const key = (type || "warning") + "|" + text;
+    if (!force && dismissedAlertKey === key) return;
+    els.alertText.textContent = text;
+    els.alertText.title = text;
+    els.alertBanner.className = "alert-banner " + (type || "sync");
+    els.alertBanner.dataset.key = key;
+    els.alertBanner.hidden = false;
+  }
+
+  function hideBanner() {
+    els.alertBanner.hidden = true;
+  }
+
+  function bannerFromShelfData(data) {
+    const messages = [];
+    let type = "";
+    if (data.warning) {
+      const isAuth = data.warningType === "auth";
+      messages.push((isAuth ? "登录已失效：" : "书架同步异常（已使用本地缓存）：") + data.warning);
+      type = isAuth ? "auth" : "shelf";
+    }
+    if (data.syncError) {
+      messages.push("进度同步失败：" + data.syncError);
+      if (!type) type = "sync";
+    }
+    if (messages.length) {
+      showBanner(messages.join("；"), type || "sync");
+    } else {
+      dismissedAlertKey = "";
+      hideBanner();
+    }
+  }
+
+  function renderShelfSkeleton() {
+    els.shelfMeta.textContent = "正在读取书架...";
+    els.bookList.innerHTML = "";
+    for (let i = 0; i < 8; i++) {
+      const item = document.createElement("div");
+      item.className = "book-skeleton";
+      item.innerHTML = '<div class="sk-line sk-title"></div><div class="sk-line sk-meta"></div><div class="sk-line sk-bar"></div>';
+      els.bookList.appendChild(item);
+    }
+  }
+
+  function updateQuickActions() {
+    const disabled = loading || !currentBook;
+    if (els.btnNextPage) els.btnNextPage.disabled = disabled;
+    if (els.btnNextChapter) els.btnNextChapter.disabled = disabled;
+  }
 
   function nowTime() {
     const d = new Date();
@@ -453,6 +511,7 @@
     loading = !!v;
     els.sendBtn.disabled = loading;
     els.commandInput.disabled = false;
+    updateQuickActions();
   }
 
   function updateHeader() {
@@ -460,7 +519,7 @@
     els.currentTitle.title = "点击修改顶栏标题";
     if (currentBook) {
       const item = shelfBooks.find(function (b) { return b.bookId === currentBook.bookId; });
-      const parts = [];
+      const parts = ["《" + (currentBook.title || "未命名") + "》"];
       if (item) parts.push("已读 " + (item.progress || 0) + "%");
       parts.push("渲染 " + renderStyle);
       els.currentSub.textContent = parts.join(" · ");
@@ -468,6 +527,7 @@
       els.currentSub.textContent = "输入文字命令开始阅读 · 渲染 " + renderStyle;
     }
     document.title = customTitle || DEFAULT_TITLE;
+    updateQuickActions();
   }
 
   function renderShelf() {
@@ -530,24 +590,32 @@
     renderShelf();
   }
 
-  async function loadShelf() {
+  async function loadShelf(showSkeleton) {
+    if (showSkeleton) renderShelfSkeleton();
     try {
       const resp = await fetch("/api/shelf", { cache: "no-store" });
       const data = await resp.json();
       if (data.renderStyle) renderStyle = data.renderStyle;
       if (!data.ok) {
-        els.shelfMeta.textContent = "书架读取失败";
+        const et = data.errorType === "auth" ? "auth" : "shelf";
+        const prefix = et === "auth" ? "登录已失效：" : "书架读取失败：";
+        showBanner(prefix + (data.error || "未知错误"), et);
+        if (data.syncError) showBanner(prefix + (data.error || "未知错误") + "；进度同步失败：" + data.syncError, et);
+        els.shelfMeta.textContent = et === "auth" ? "登录已失效" : "书架读取失败";
         shelfBooks = [];
         renderShelf();
         updateHeader();
         return;
       }
+      bannerFromShelfData(data);
       shelfBooks = data.books || [];
       currentBook = data.currentBook || currentBook;
       renderShelf();
       updateHeader();
     } catch (e) {
+      showBanner("无法连接本地阅读服务，请确认服务正在运行（127.0.0.1:8765）", "shelf");
       els.shelfMeta.textContent = "无法连接本地服务";
+      shelfBooks = [];
       renderShelf();
       updateHeader();
     }
@@ -594,12 +662,27 @@
       if (data.renderStyle) renderStyle = data.renderStyle;
       if (data.currentBook) applyCurrentBook(data.currentBook);
       else updateHeader();
+      if (!data.ok) {
+        if (data.errorType === "auth") {
+          showBanner("登录已失效：" + (data.text || "请重新刷新微信读书 Cookie"), "auth");
+        } else if (data.errorType === "sync") {
+          showBanner("进度同步失败：" + (data.text || "未知错误"), "sync");
+        }
+        if (data.syncError && data.errorType !== "auth") {
+          showBanner("进度同步失败：" + data.syncError, "sync");
+        }
+      } else if (data.syncError) {
+        showBanner("进度同步失败：" + data.syncError, "sync");
+      } else {
+        dismissedAlertKey = "";
+        hideBanner();
+      }
       addMessage("assistant", data.text || "（无返回内容）", {
         style: data.renderStyle || "classic",
         error: !data.ok,
         persist: true,
       });
-      if (data.ok) setTimeout(loadShelf, 500);
+      if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
     } catch (e) {
       hideLoading();
       addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true });
@@ -631,9 +714,15 @@
     loadRoles();
     loadHistory();
     loadMessages();
-    loadShelf();
+    loadShelf(true);
     els.currentTitle.addEventListener("click", openRoleModal);
     els.roleBtn.addEventListener("click", openRoleModal);
+    els.alertClose.addEventListener("click", function () {
+      dismissedAlertKey = els.alertBanner.dataset.key || "";
+      hideBanner();
+    });
+    els.btnNextPage.addEventListener("click", function () { sendCommand("下一页"); });
+    els.btnNextChapter.addEventListener("click", function () { sendCommand("下一章"); });
     els.roleClose.addEventListener("click", closeRoleModal);
     els.roleSave.addEventListener("click", saveRoleModal);
     els.roleReset.addEventListener("click", resetRoles);
