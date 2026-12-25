@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>微信读书 · 阅读窗口</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">读</div>
+        <div class="brand-text">
+          <div class="brand-title">微信读书</div>
+          <div class="brand-sub">本地阅读窗口</div>
+        </div>
+      </div>
+      <div class="search-wrap">
+        <input id="shelfSearch" type="text" autocomplete="off" placeholder="筛选书架...">
+      </div>
+      <div class="shelf-meta" id="shelfMeta">正在读取书架...</div>
+      <div class="book-list" id="bookList"></div>
+      <div class="sidebar-footer">本地运行 · 不接 AI · 进度双向同步</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <div class="topbar-book" id="currentTitle">微信读书阅读窗口</div>
+          <div class="topbar-sub" id="currentSub">输入文字命令开始阅读</div>
+        </div>
+        <div class="topbar-actions">
+          <span class="status-dot"></span>
+          <span class="status-text">本地服务</span>
+          <button id="themeToggle" class="icon-btn" type="button" title="切换深色/浅色">浅色</button>
+        </div>
+      </header>
+
+      <section class="messages-wrap" id="messagesWrap">
+        <div class="messages" id="messages"></div>
+      </section>
+
+      <form class="composer" id="composer">
+        <div class="composer-box">
+          <input id="commandInput" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="输入命令：下一页 / 上一页 / 第3章 / 目录 / 搜索 关键词 / 帮助">
+          <button type="submit" class="send-btn" id="sendBtn" title="发送命令">发送</button>
+        </div>
+        <div class="composer-hint">文字命令模式，不接 AI；输入“帮助”查看全部命令；↑↓ 可切换历史命令</div>
+      </form>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
