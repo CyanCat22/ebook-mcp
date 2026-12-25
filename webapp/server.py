@@ -379,17 +379,39 @@ def handle_command(raw):
     raise ToolError("没听懂这个命令：“%s”。输入“帮助”查看可用命令。" % cmd)
 
 
+def _strip_book_title(text, title):
+    if not text or not title:
+        return text
+    t = title.strip()
+    if not t:
+        return text
+    esc = re.escape(t)
+    s = text
+    s = s.replace("在《%s》中搜索" % t, "搜索")
+    s = s.replace("《%s》笔记：" % t, "笔记：")
+    s = re.sub(r"(?m)^#{1,6}\s*《%s》\s*$" % esc, "", s)
+    s = re.sub(r"(?m)^《%s》\s*$" % esc, "", s)
+    s = s.replace("《%s》 " % t, "")
+    s = s.replace("《%s》" % t, "")
+    s = re.sub(r"\n{3,}", "\n\n", s).strip()
+    return s
+
+
 def command_response(raw):
     try:
         result = handle_command(raw)
-        result["renderStyle"] = current_style_value()
         book = get_current_book()
+        if result.get("text") and book:
+            result["text"] = _strip_book_title(result["text"], book.get("title") or "")
+        result["renderStyle"] = current_style_value()
         result["currentBook"] = ({"bookId": book.get("bookId"), "title": book.get("title") or ""} if book else None)
         result.setdefault("syncError", sync_error_text())
         return result
     except ToolError as exc:
         book = get_current_book()
         err_text = str(exc)
+        if book:
+            err_text = _strip_book_title(err_text, book.get("title") or "")
         if _is_auth_error(exc):
             err_type = "auth"
         elif re.search(r"(同步|拉取|推送)", str(raw or "")) or re.search(r"(进度同步|同步失败|推送失败|拉取失败)", err_text):
