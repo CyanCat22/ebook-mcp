@@ -29,6 +29,7 @@
     composer: document.getElementById("composer"),
     commandInput: document.getElementById("commandInput"),
     sendBtn: document.getElementById("sendBtn"),
+    btnPrevPage: document.getElementById("btnPrevPage"),
     btnNextPage: document.getElementById("btnNextPage"),
     btnNextChapter: document.getElementById("btnNextChapter"),
     themeToggle: document.getElementById("themeToggle"),
@@ -104,6 +105,7 @@
 
   function updateQuickActions() {
     const disabled = loading || !currentBook;
+    if (els.btnPrevPage) els.btnPrevPage.disabled = disabled;
     if (els.btnNextPage) els.btnNextPage.disabled = disabled;
     if (els.btnNextChapter) els.btnNextChapter.disabled = disabled;
   }
@@ -519,7 +521,7 @@
     els.currentTitle.title = "点击修改顶栏标题";
     if (currentBook) {
       const item = shelfBooks.find(function (b) { return b.bookId === currentBook.bookId; });
-      const parts = ["《" + (currentBook.title || "未命名") + "》"];
+      const parts = [];
       if (item) parts.push("已读 " + (item.progress || 0) + "%");
       parts.push("渲染 " + renderStyle);
       els.currentSub.textContent = parts.join(" · ");
@@ -567,14 +569,6 @@
       meta.appendChild(pct);
       btn.appendChild(title);
       btn.appendChild(meta);
-      if ((b.progress || 0) > 0) {
-        const bar = document.createElement("div");
-        bar.className = "book-progress";
-        const fill = document.createElement("span");
-        fill.style.width = Math.min(100, Math.max(0, Number(b.progress) || 0)) + "%";
-        bar.appendChild(fill);
-        btn.appendChild(bar);
-      }
       btn.addEventListener("click", function () {
         if (loading) return;
         sendCommand("打开 " + (b.title || b.bookId));
@@ -721,6 +715,7 @@
       dismissedAlertKey = els.alertBanner.dataset.key || "";
       hideBanner();
     });
+    els.btnPrevPage.addEventListener("click", function () { sendCommand("上一页"); });
     els.btnNextPage.addEventListener("click", function () { sendCommand("下一页"); });
     els.btnNextChapter.addEventListener("click", function () { sendCommand("下一章"); });
     els.roleClose.addEventListener("click", closeRoleModal);

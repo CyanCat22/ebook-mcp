@@ -256,13 +256,13 @@ button, input { font: inherit; }
 .topbar {
   height: 58px;
   flex: 0 0 58px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 22px;
   gap: 16px;
-  background: color-mix(in srgb, var(--bg) 90%, var(--panel) 10%);
+  background: var(--bg);
 }
 
 .topbar-title { min-width: 0; }
@@ -282,6 +282,9 @@ button, input { font: inherit; }
   color: var(--muted);
   font-size: 11.5px;
   margin-top: 2px;
+  background: transparent;
+  border: 0;
+  padding: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -475,14 +478,14 @@ button, input { font: inherit; }
 .msg.assistant .role-name { color: var(--text-soft); font-weight: 600; }
 
 .msg.assistant .bubble {
-  background: var(--assistant-bg);
-  border: 1px solid var(--border-soft);
-  border-radius: 4px 14px 14px 14px;
-  padding: 13px 17px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
   color: var(--text);
   line-height: 1.85;
   word-break: break-word;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+  box-shadow: none;
 }
 
 .msg.assistant .bubble.plain {
@@ -491,13 +494,16 @@ button, input { font: inherit; }
 }
 
 .msg.assistant .bubble.error {
-  border-color: var(--danger);
   background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  padding: 10px 12px;
   color: var(--text);
 }
 
 .msg.assistant .bubble.welcome {
-  border-style: dashed;
+  border: 0;
+  padding: 0;
 }
 
 .msg .stamp {
@@ -701,9 +707,9 @@ button, input { font: inherit; }
 /* composer */
 .composer {
   flex: 0 0 auto;
-  padding: 12px 24px 14px;
-  border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 86%, var(--panel) 14%);
+  padding: 8px 24px 14px;
+  border-top: 0;
+  background: var(--bg);
 }
 
 .quick-actions {
@@ -747,13 +753,13 @@ button, input { font: inherit; }
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 7px 7px 7px 14px;
-  box-shadow: var(--shadow);
+  box-shadow: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .composer-box:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .composer-box input {
