@@ -100,6 +100,24 @@ def need_book():
     return book
 
 
+def select_book(book_id):
+    try:
+        book = weread.resolve_book(str(book_id))
+        set_current_book(book)
+        return {
+            "ok": True,
+            "currentBook": {"bookId": book.get("bookId"), "title": book.get("title") or ""},
+            "renderStyle": current_style_value(),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "text": str(exc),
+            "errorType": "auth" if _is_auth_error(exc) else "book",
+            "renderStyle": current_style_value(),
+        }
+
+
 def _is_auth_error(exc):
     if isinstance(exc, weread.WeReadSessionError):
         return True
@@ -498,18 +516,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path != "/api/command":
+        if parsed.path not in ("/api/command", "/api/select"):
             self.send_error(404)
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b"{}"
             data = json.loads(raw.decode("utf-8"))
-            command = data.get("command", "")
         except Exception as exc:
             self._send_json({"ok": False, "text": "请求格式错误：%s" % exc, "clear": False})
             return
-        self._send_json(command_response(command))
+        if parsed.path == "/api/select":
+            self._send_json(select_book(data.get("bookId", "")))
+            return
+        self._send_json(command_response(data.get("command", "")))
 
 
 def main():

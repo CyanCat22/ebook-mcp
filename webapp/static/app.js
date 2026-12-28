@@ -2,6 +2,7 @@
   "use strict";
 
   const STORAGE_KEY = "weread-reader-messages-v1";
+  const THREADS_KEY = "weread-reader-threads-v2";
   const HISTORY_KEY = "weread-reader-command-history-v1";
   const THEME_KEY = "weread-reader-theme-v2";
   const ROLES_KEY = "weread-reader-roles-v1";
@@ -46,6 +47,9 @@
   };
 
   let messages = [];
+  let threads = {};
+  let legacyMessages = [];
+  let activeBookId = null;
   let shelfBooks = [];
   let currentBook = null;
   let renderStyle = "classic";
@@ -220,11 +224,38 @@
     return out.join("");
   }
 
-  function saveMessages() {
+  function saveThreads() {
     try {
-      const sliced = messages.slice(-MAX_MESSAGES);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(sliced));
+      const saved = {};
+      for (const key of Object.keys(threads)) {
+        const arr = threads[key];
+        if (Array.isArray(arr) && arr.length) saved[key] = arr.slice(-MAX_MESSAGES);
+      }
+      localStorage.setItem(THREADS_KEY, JSON.stringify(saved));
     } catch (e) {}
+  }
+
+  function saveMessages() {
+    if (!activeBookId) return;
+    threads[activeBookId] = messages.slice(-MAX_MESSAGES);
+    saveThreads();
+  }
+
+  function threadFor(bookId) {
+    if (!threads[bookId]) threads[bookId] = [];
+    return threads[bookId];
+  }
+
+  function migrateLegacyFor(book) {
+    if (!legacyMessages.length) return;
+    if (book && book.bookId) {
+      if (!threads[book.bookId] || !threads[book.bookId].length) {
+        threads[book.bookId] = legacyMessages.slice(-MAX_MESSAGES);
+        saveThreads();
+      }
+    }
+    legacyMessages = [];
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
   }
 
   function scrollToBottom(instant) {
@@ -417,6 +448,11 @@
 
   function renderMessages() {
     els.messages.innerHTML = "";
+    if (!messages.length) {
+      addWelcome();
+      scrollToBottom(true);
+      return;
+    }
     for (const msg of messages) {
       els.messages.appendChild(msg.role === "user" ? buildUserMessage(msg) : buildAssistantMessage(msg));
     }
@@ -451,30 +487,44 @@
       welcome: true,
       error: false,
     };
-    messages.push(msg);
-    saveMessages();
     els.messages.appendChild(buildAssistantMessage(msg));
   }
 
-  function loadMessages() {
-    messages = [];
+  function loadThreads() {
+    threads = {};
+    legacyMessages = [];
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(THREADS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) messages = parsed.filter(function (m) { return m && (m.role === "user" || m.role === "assistant"); });
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          for (const key of Object.keys(parsed)) {
+            if (Array.isArray(parsed[key])) {
+              threads[key] = parsed[key].filter(function (m) { return m && (m.role === "user" || m.role === "assistant"); });
+            }
+          }
+        }
       }
     } catch (e) {}
-    if (!messages.length) addWelcome();
-    else renderMessages();
+    try {
+      const rawOld = localStorage.getItem(STORAGE_KEY);
+      if (rawOld) {
+        const arr = JSON.parse(rawOld);
+        if (Array.isArray(arr)) {
+          legacyMessages = arr.filter(function (m) { return m && (m.role === "user" || m.role === "assistant") && !m.welcome; });
+        }
+      }
+    } catch (e) {}
   }
 
   function clearMessages() {
-    messages = [];
+    if (activeBookId) {
+      threads[activeBookId] = [];
+      saveThreads();
+    }
+    messages = activeBookId ? threads[activeBookId] : [];
     try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-    els.messages.innerHTML = "";
-    addWelcome();
-    scrollToBottom(true);
+    renderMessages();
   }
 
   function showLoading() {
@@ -554,7 +604,7 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "book-item" + (currentBook && currentBook.bookId === b.bookId ? " active" : "");
-      btn.title = b.title + (b.author ? " · " + b.author : "");
+      btn.title = b.title + (b.author ? " · " + b.author : "") + " · 点击进入本书聊天框";
       const title = document.createElement("div");
       title.className = "book-title";
       title.textContent = b.title || b.bookId;
@@ -571,9 +621,27 @@
       btn.appendChild(meta);
       btn.addEventListener("click", function () {
         if (loading) return;
-        sendCommand("打开 " + (b.title || b.bookId));
+        switchBook(b);
       });
       els.bookList.appendChild(btn);
+    }
+  }
+
+  function applyCommandBanner(data) {
+    if (!data.ok) {
+      if (data.errorType === "auth") {
+        showBanner("登录已失效：" + (data.text || "请重新刷新微信读书 Cookie"), "auth");
+      } else if (data.errorType === "sync") {
+        showBanner("进度同步失败：" + (data.text || "未知错误"), "sync");
+      }
+      if (data.syncError && data.errorType !== "auth") {
+        showBanner("进度同步失败：" + data.syncError, "sync");
+      }
+    } else if (data.syncError) {
+      showBanner("进度同步失败：" + data.syncError, "sync");
+    } else {
+      dismissedAlertKey = "";
+      hideBanner();
     }
   }
 
@@ -582,6 +650,91 @@
     currentBook = book;
     updateHeader();
     renderShelf();
+  }
+
+  async function activateBook(book, opts) {
+    opts = opts || {};
+    if (!book || !book.bookId) return;
+    const alreadyLoading = !!opts.alreadyLoading;
+    if (activeBookId && activeBookId !== book.bookId) saveMessages();
+    currentBook = book;
+    activeBookId = book.bookId;
+    migrateLegacyFor(book);
+    updateHeader();
+    renderShelf();
+    messages = threadFor(book.bookId);
+    if (messages.length) {
+      renderMessages();
+      if (!alreadyLoading) setLoading(false);
+      return;
+    }
+    els.messages.innerHTML = "";
+    if (!opts.autoFetch) {
+      renderMessages();
+      if (!alreadyLoading) setLoading(false);
+      return;
+    }
+    if (!alreadyLoading) setLoading(true);
+    showLoading();
+    try {
+      const resp = await fetch("/api/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: "当前页" }),
+      });
+      const data = await resp.json();
+      hideLoading();
+      if (activeBookId !== book.bookId) return;
+      if (data.renderStyle) renderStyle = data.renderStyle;
+      if (data.currentBook) currentBook = data.currentBook;
+      applyCommandBanner(data);
+      addMessage("assistant", data.text || "（无返回内容）", {
+        style: data.renderStyle || "classic",
+        error: !data.ok,
+        persist: true,
+      });
+      updateHeader();
+      renderShelf();
+      if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
+    } catch (e) {
+      hideLoading();
+      if (activeBookId === book.bookId) {
+        addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true, persist: true });
+      }
+    } finally {
+      if (!alreadyLoading) setLoading(false);
+    }
+  }
+
+  async function switchBook(book) {
+    if (loading || !book) return;
+    if (activeBookId === book.bookId) {
+      els.commandInput.focus();
+      return;
+    }
+    if (activeBookId) saveMessages();
+    setLoading(true);
+    try {
+      const resp = await fetch("/api/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookId: book.bookId }),
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        showBanner("无法进入该书：" + (data.text || "未知错误"), data.errorType === "auth" ? "auth" : "shelf");
+        setLoading(false);
+        return;
+      }
+      if (data.renderStyle) renderStyle = data.renderStyle;
+      await activateBook(data.currentBook || book, { autoFetch: true, alreadyLoading: true });
+    } catch (e) {
+      showBanner("无法连接本地阅读服务，请确认服务正在运行（127.0.0.1:8765）", "shelf");
+    } finally {
+      setLoading(false);
+      updateQuickActions();
+      els.commandInput.focus();
+    }
   }
 
   async function loadShelf(showSkeleton) {
@@ -603,9 +756,25 @@
       }
       bannerFromShelfData(data);
       shelfBooks = data.books || [];
-      currentBook = data.currentBook || currentBook;
-      renderShelf();
-      updateHeader();
+      const serverBook = data.currentBook && data.currentBook.bookId ? data.currentBook : null;
+      if (serverBook) {
+        if (!activeBookId || activeBookId !== serverBook.bookId) {
+          migrateLegacyFor(serverBook);
+          await activateBook(serverBook, { autoFetch: true });
+        } else {
+          currentBook = serverBook;
+          updateHeader();
+          renderShelf();
+        }
+      } else {
+        if (activeBookId) saveMessages();
+        activeBookId = null;
+        currentBook = null;
+        messages = [];
+        renderShelf();
+        updateHeader();
+        renderMessages();
+      }
     } catch (e) {
       showBanner("无法连接本地阅读服务，请确认服务正在运行（127.0.0.1:8765）", "shelf");
       els.shelfMeta.textContent = "无法连接本地服务";
@@ -637,7 +806,8 @@
     const cmd = String(text || "").trim();
     if (!cmd || loading) return;
     pushHistory(cmd);
-    addMessage("user", cmd, { persist: true });
+    const beforeBookId = activeBookId;
+    const userMsg = addMessage("user", cmd, { persist: true });
     els.commandInput.value = "";
     setLoading(true);
     showLoading();
@@ -654,23 +824,39 @@
         return;
       }
       if (data.renderStyle) renderStyle = data.renderStyle;
-      if (data.currentBook) applyCurrentBook(data.currentBook);
-      else updateHeader();
-      if (!data.ok) {
-        if (data.errorType === "auth") {
-          showBanner("登录已失效：" + (data.text || "请重新刷新微信读书 Cookie"), "auth");
-        } else if (data.errorType === "sync") {
-          showBanner("进度同步失败：" + (data.text || "未知错误"), "sync");
+      const newBook = data.currentBook && data.currentBook.bookId ? data.currentBook : null;
+      const bookChanged = !!(newBook && newBook.bookId !== beforeBookId);
+      if (bookChanged) {
+        if (messages.length && messages[messages.length - 1] === userMsg) {
+          messages.pop();
+          if (beforeBookId) saveMessages();
         }
-        if (data.syncError && data.errorType !== "auth") {
-          showBanner("进度同步失败：" + data.syncError, "sync");
-        }
-      } else if (data.syncError) {
-        showBanner("进度同步失败：" + data.syncError, "sync");
-      } else {
-        dismissedAlertKey = "";
-        hideBanner();
+        activeBookId = newBook.bookId;
+        currentBook = newBook;
+        migrateLegacyFor(newBook);
+        messages = threadFor(newBook.bookId);
+        messages.push(userMsg);
+        saveMessages();
+        renderMessages();
+        updateHeader();
+        renderShelf();
+        applyCommandBanner(data);
+        addMessage("assistant", data.text || "（无返回内容）", {
+          style: data.renderStyle || "classic",
+          error: !data.ok,
+          persist: true,
+        });
+        if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
+        return;
       }
+      if (newBook) {
+        currentBook = newBook;
+        updateHeader();
+        renderShelf();
+      } else {
+        updateHeader();
+      }
+      applyCommandBanner(data);
       addMessage("assistant", data.text || "（无返回内容）", {
         style: data.renderStyle || "classic",
         error: !data.ok,
@@ -679,7 +865,7 @@
       if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
     } catch (e) {
       hideLoading();
-      addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true });
+      addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true, persist: true });
     } finally {
       setLoading(false);
       els.commandInput.focus();
@@ -707,7 +893,9 @@
     loadTitle();
     loadRoles();
     loadHistory();
-    loadMessages();
+    loadThreads();
+    messages = [];
+    renderMessages();
     loadShelf(true);
     els.currentTitle.addEventListener("click", openRoleModal);
     els.roleBtn.addEventListener("click", openRoleModal);
