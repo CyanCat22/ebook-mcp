@@ -416,6 +416,38 @@ def _strip_book_title(text, title):
     return s
 
 
+def heartbeat_response(data):
+    book = None
+    book_id = data.get("bookId")
+    try:
+        seconds = float(data.get("seconds", 0))
+        if book_id:
+            book = weread.resolve_book(str(book_id))
+        else:
+            book = get_current_book()
+        if not book:
+            raise ToolError("当前没有打开的书")
+        reader = weread.get_reader(book)
+        if not reader.get("token"):
+            reader = weread.get_reader(book, force=True)
+        result = weread.report_reading_time(book, reader, seconds)
+        return {"ok": True, "rt": result.get("rt", 0), "syncError": sync_error_text()}
+    except Exception as exc:
+        err_type = "auth" if _is_auth_error(exc) else "sync"
+        try:
+            bid = str(book.get("bookId")) if book else (str(book_id) if book_id else "")
+            if bid:
+                weread._SYNC_STATUS[bid] = {"ok": False, "at": int(time.time()), "error": str(exc)}
+        except Exception:
+            pass
+        return {
+            "ok": False,
+            "error": str(exc),
+            "errorType": err_type,
+            "syncError": sync_error_text(),
+        }
+
+
 def command_response(raw):
     try:
         result = handle_command(raw)
@@ -517,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/command", "/api/select"):
+        if parsed.path not in ("/api/command", "/api/select", "/api/heartbeat"):
             self.send_error(404)
             return
         try:
@@ -529,6 +561,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/select":
             self._send_json(select_book(data.get("bookId", "")))
+            return
+        if parsed.path == "/api/heartbeat":
+            self._send_json(heartbeat_response(data))
             return
         self._send_json(command_response(data.get("command", "")))
 

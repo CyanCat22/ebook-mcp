@@ -8,6 +8,8 @@
   const ROLES_KEY = "weread-reader-roles-v1";
   const TITLE_KEY = "weread-reader-top-title-v1";
   const DEFAULT_TITLE = "微信读书阅读窗口";
+  const HEARTBEAT_INTERVAL_MS = 30000;
+  const HEARTBEAT_IDLE_MS = 120000;
   const MAX_MESSAGES = 160;
   const DEFAULT_ROLES = {
     user: { name: "我", avatar: "我" },
@@ -60,6 +62,10 @@
   let roles = { user: Object.assign({}, DEFAULT_ROLES.user), assistant: Object.assign({}, DEFAULT_ROLES.assistant) };
   let customTitle = DEFAULT_TITLE;
   let dismissedAlertKey = "";
+  let activeMs = 0;
+  let lastActiveTick = Date.now();
+  let lastUserActivity = Date.now();
+  let heartbeatInFlight = false;
 
   function showBanner(text, type, force) {
     if (!text) return;
@@ -112,6 +118,59 @@
     if (els.btnPrevPage) els.btnPrevPage.disabled = disabled;
     if (els.btnNextPage) els.btnNextPage.disabled = disabled;
     if (els.btnNextChapter) els.btnNextChapter.disabled = disabled;
+  }
+
+  function markUserActivity() {
+    lastUserActivity = Date.now();
+  }
+
+  function accumulateActive() {
+    const now = Date.now();
+    const dt = Math.max(0, Math.min(now - lastActiveTick, 2000));
+    lastActiveTick = now;
+    if (!activeBookId) {
+      activeMs = 0;
+      return;
+    }
+    if (document.visibilityState === "visible" && now - lastUserActivity < HEARTBEAT_IDLE_MS) {
+      activeMs += dt;
+    }
+  }
+
+  function resetActiveClock() {
+    activeMs = 0;
+    lastActiveTick = Date.now();
+    lastUserActivity = Date.now();
+  }
+
+  async function flushHeartbeat(useKeepalive) {
+    accumulateActive();
+    if (heartbeatInFlight || !activeBookId) return;
+    const secs = Math.floor(activeMs / 1000);
+    if (secs < 1) return;
+    const bookId = activeBookId;
+    heartbeatInFlight = true;
+    activeMs -= secs * 1000;
+    try {
+      const resp = await fetch("/api/heartbeat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookId: bookId, seconds: secs }),
+        keepalive: !!useKeepalive,
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        if (data.errorType === "auth") {
+          showBanner("登录已失效：" + (data.error || "请重新刷新微信读书 Cookie"), "auth");
+        } else {
+          showBanner("阅读时长同步失败：" + (data.error || data.syncError || "未知错误"), "sync");
+        }
+      }
+    } catch (e) {
+      if (activeBookId === bookId) activeMs += secs * 1000;
+    } finally {
+      heartbeatInFlight = false;
+    }
   }
 
   function nowTime() {
@@ -659,6 +718,7 @@
     if (activeBookId && activeBookId !== book.bookId) saveMessages();
     currentBook = book;
     activeBookId = book.bookId;
+    resetActiveClock();
     migrateLegacyFor(book);
     updateHeader();
     renderShelf();
@@ -713,6 +773,7 @@
       return;
     }
     if (activeBookId) saveMessages();
+    if (activeBookId) await flushHeartbeat(false);
     setLoading(true);
     try {
       const resp = await fetch("/api/select", {
@@ -806,6 +867,9 @@
     const cmd = String(text || "").trim();
     if (!cmd || loading) return;
     pushHistory(cmd);
+    if (/^(?:打开|读)(?:\s|$)/.test(cmd)) {
+      await flushHeartbeat(false);
+    }
     const beforeBookId = activeBookId;
     const userMsg = addMessage("user", cmd, { persist: true });
     els.commandInput.value = "";
@@ -833,6 +897,7 @@
         }
         activeBookId = newBook.bookId;
         currentBook = newBook;
+        resetActiveClock();
         migrateLegacyFor(newBook);
         messages = threadFor(newBook.bookId);
         messages.push(userMsg);
@@ -939,6 +1004,22 @@
         }
       }
     });
+    ["mousemove", "mousedown", "keydown", "wheel", "touchstart", "focus", "pointerdown"].forEach(function (name) {
+      window.addEventListener(name, markUserActivity, { passive: true });
+    });
+    document.addEventListener("scroll", markUserActivity, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") {
+        markUserActivity();
+        lastActiveTick = Date.now();
+      } else {
+        flushHeartbeat(true);
+      }
+    });
+    window.addEventListener("pagehide", function () { flushHeartbeat(true); });
+    window.addEventListener("beforeunload", function () { flushHeartbeat(true); });
+    setInterval(accumulateActive, 1000);
+    setInterval(function () { if (activeBookId) flushHeartbeat(false); }, HEARTBEAT_INTERVAL_MS);
     updateHeader();
   }
 

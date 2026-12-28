@@ -44,6 +44,7 @@ COOKIE_FILE = os.path.expanduser("~/.config/ebook-mcp/weread-cookie.txt")
 _SHELF_TTL = 300
 _READER_TTL = 600
 _SHELF_CACHE = {"ts": 0.0, "books": [], "progress": {}, "groups": [], "book_groups": {}}
+_SHELF_HEALTH = {"stale": False, "error": ""}
 _READER_CACHE = {}
 _CHAPTER_CACHE = OrderedDict()
 _CHAPTER_CACHE_MAX = 40
@@ -500,8 +501,9 @@ def _shelf_state(force=False):
         return _SHELF_CACHE
     try:
         books, progress, groups, book_groups = _with_session_retry(_fetch_shelf_network)
-    except Exception:
+    except Exception as exc:
         if row and row["books"]:
+            _SHELF_HEALTH.update({"stale": True, "error": str(exc)})
             _SHELF_CACHE.update({
                 "ts": now - _SHELF_TTL + 30,
                 "books": row["books"], "progress": row["progress"],
@@ -509,12 +511,19 @@ def _shelf_state(force=False):
             })
             return _SHELF_CACHE
         raise
+    _SHELF_HEALTH.update({"stale": False, "error": ""})
     weread_cache.put_shelf(books, progress, now, groups=groups, book_groups=book_groups)
     _SHELF_CACHE.update({
         "ts": now, "books": books, "progress": progress,
         "groups": groups, "book_groups": book_groups,
     })
     return _SHELF_CACHE
+
+
+def shelf_warning():
+    if _SHELF_HEALTH.get("stale"):
+        return _SHELF_HEALTH.get("error") or "微信读书书架使用了本地缓存"
+    return ""
 
 
 def get_shelf(force=False):
@@ -952,7 +961,7 @@ def _chapter_progress_fraction(pages, page_no, title):
     return max(0.0, min(1.0, before / float(total)))
 
 
-def _build_progress_payload(book, reader, idx, page_no, size, pages):
+def _build_progress_payload(book, reader, idx, page_no, size, pages, duration=None):
     chapters = reader["chapters"]
     chapter = chapters[idx]
     title = chapter.get("title") or ""
@@ -987,6 +996,16 @@ def _build_progress_payload(book, reader, idx, page_no, size, pages):
         "ps": encode_id(str(ct - 1)),
         "pc": encode_id(str(ct)),
     }
+    if duration is not None:
+        try:
+            rt = max(0, int(round(float(duration))))
+        except (TypeError, ValueError):
+            rt = 0
+        ts = int(time.time() * 1000)
+        rn = random.randint(0, 999)
+        token = reader.get("token") or ""
+        sg = hashlib.sha256(("%s%s%s" % (ts, rn, token)).encode("utf-8")).hexdigest()
+        payload.update({"rt": rt, "ts": ts, "rn": rn, "sg": sg})
     payload["s"] = _get_hash(_sorted_query(payload))
     return payload
 
@@ -1054,6 +1073,42 @@ def _schedule_progress_push(book, reader, idx, page_no, size, pages):
             return
         _PUSH_PENDING[bid] = (payload, referer)
     _PUSH_EVENT.set()
+
+
+def report_reading_time(book, reader, seconds):
+    try:
+        secs = int(round(float(seconds)))
+    except (TypeError, ValueError):
+        secs = 0
+    if secs <= 0:
+        return {"rt": 0, "skipped": True}
+    if secs > 300:
+        secs = 300
+    chapters = reader.get("chapters") or []
+    if not chapters:
+        raise ToolError("没有章节目录，无法上报阅读时长。")
+    saved = _load_progress(book) or {}
+    idx = _chapter_index_by_uid(chapters, saved.get("chapterUid"))
+    if idx is None:
+        idx = _default_chapter_index(reader)
+    size = clamp_size(saved.get("page_size") or DEFAULT_PAGE_CHARS)
+    pages = chapter_pages(book, reader, chapters[idx], size)
+    page = 1
+    if saved and _chapter_index_by_uid(chapters, saved.get("chapterUid")) == idx:
+        page = int(saved.get("page") or 1)
+    page = max(1, min(len(pages), page))
+    payload = _build_progress_payload(book, reader, idx, page, size, pages, duration=secs)
+    ref = BASE + "/web/reader/" + reader["path"]
+    data = _with_session_retry(lambda: _send_progress_payload(payload, ref))
+    bid = str(book.get("bookId"))
+    _SYNC_STATUS[bid] = {
+        "ok": True,
+        "at": int(time.time()),
+        "chapterUid": payload.get("c"),
+        "pr": payload.get("pr"),
+        "error": "",
+    }
+    return {"rt": secs, "data": data}
 
 
 def push_progress_now(book, reader, idx, page_no, size, pages):
