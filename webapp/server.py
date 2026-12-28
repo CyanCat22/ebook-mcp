@@ -34,7 +34,7 @@ HELP_TEXT = """可用文字命令：
 - 打开 书名 / 读 书名：打开一本书（也可以点左侧书架）
 - 下一页 / 继续 / 上一页
 - 第N页：当前章第 N 页
-- 第N章 / 下一章 / 上一章
+- 第N章 / 下一章 / 上一章（下一章、上一章返回整章内容）
 - 整章 / 当前页
 - 目录 [关键词]
 - 搜索 关键词 / 搜 关键词
@@ -236,6 +236,7 @@ def _chapter_step_cmd(delta):
     return weread.tool_weread_goto_chapter({
         "book": str(book.get("bookId")),
         "chapter": str(target + 1),
+        "whole_chapter": True,
     })
 
 
