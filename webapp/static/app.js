@@ -7,6 +7,7 @@
   const THEME_KEY = "weread-reader-theme-v2";
   const ROLES_KEY = "weread-reader-roles-v1";
   const TITLE_KEY = "weread-reader-top-title-v1";
+  const SHELF_SOURCE_KEY = "weread-reader-shelf-source-v1";
   const DEFAULT_TITLE = "微信读书阅读窗口";
   const HEARTBEAT_INTERVAL_MS = 30000;
   const HEARTBEAT_IDLE_MS = 120000;
@@ -22,6 +23,9 @@
     shelfSearch: document.getElementById("shelfSearch"),
     shelfMeta: document.getElementById("shelfMeta"),
     bookList: document.getElementById("bookList"),
+    importBtn: document.getElementById("importBtn"),
+    fileInput: document.getElementById("fileInput"),
+    sourceTabs: document.getElementById("sourceTabs"),
     currentTitle: document.getElementById("currentTitle"),
     currentSub: document.getElementById("currentSub"),
     alertBanner: document.getElementById("alertBanner"),
@@ -52,6 +56,7 @@
   let threads = {};
   let legacyMessages = [];
   let activeBookId = null;
+  let shelfSource = "all";
   let shelfBooks = [];
   let currentBook = null;
   let renderStyle = "classic";
@@ -128,7 +133,7 @@
     const now = Date.now();
     const dt = Math.max(0, Math.min(now - lastActiveTick, 2000));
     lastActiveTick = now;
-    if (!activeBookId) {
+    if (!activeBookId || isLocalKey(activeBookId)) {
       activeMs = 0;
       return;
     }
@@ -145,7 +150,7 @@
 
   async function flushHeartbeat(useKeepalive) {
     accumulateActive();
-    if (heartbeatInFlight || !activeBookId) return;
+    if (heartbeatInFlight || !activeBookId || isLocalKey(activeBookId)) return;
     const secs = Math.floor(activeMs / 1000);
     if (secs < 1) return;
     const bookId = activeBookId;
@@ -176,6 +181,17 @@
   function nowTime() {
     const d = new Date();
     return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function bookKey(book) {
+    if (!book) return "";
+    if (book.threadKey) return String(book.threadKey);
+    if (book.source === "local") return "local:" + (book.bookId || "");
+    return String(book.bookId || "");
+  }
+
+  function isLocalKey(key) {
+    return typeof key === "string" && key.indexOf("local:") === 0;
   }
 
   function escapeHtml(s) {
@@ -307,9 +323,10 @@
 
   function migrateLegacyFor(book) {
     if (!legacyMessages.length) return;
-    if (book && book.bookId) {
-      if (!threads[book.bookId] || !threads[book.bookId].length) {
-        threads[book.bookId] = legacyMessages.slice(-MAX_MESSAGES);
+    const key = bookKey(book);
+    if (key) {
+      if (!threads[key] || !threads[key].length) {
+        threads[key] = legacyMessages.slice(-MAX_MESSAGES);
         saveThreads();
       }
     }
@@ -641,16 +658,35 @@
     updateQuickActions();
   }
 
+  function updateSourceTabs() {
+    if (!els.sourceTabs) return;
+    Array.from(els.sourceTabs.querySelectorAll(".source-tab")).forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset.source === shelfSource);
+    });
+  }
+
+  function loadShelfSource() {
+    shelfSource = "all";
+    try {
+      const v = localStorage.getItem(SHELF_SOURCE_KEY);
+      if (v === "all" || v === "weread" || v === "local") shelfSource = v;
+    } catch (e) {}
+    updateSourceTabs();
+  }
+
   function renderShelf() {
     const q = (els.shelfSearch.value || "").trim().toLowerCase();
     const filtered = shelfBooks.filter(function (b) {
+      if (shelfSource !== "all" && b.source !== shelfSource) return false;
       if (!q) return true;
       return ((b.title || "") + " " + (b.author || "") + " " + (b.bookId || "")).toLowerCase().indexOf(q) >= 0;
     });
     els.bookList.innerHTML = "";
-    els.shelfMeta.textContent = q
-      ? "筛选到 " + filtered.length + " / " + shelfBooks.length + " 本"
-      : "共 " + shelfBooks.length + " 本 · 按最近阅读排序";
+    const localAll = shelfBooks.filter(function (b) { return b.source === "local"; }).length;
+    const weAll = shelfBooks.length - localAll;
+    els.shelfMeta.textContent = (q || shelfSource !== "all")
+      ? "筛选到 " + filtered.length + " / " + shelfBooks.length + " 本（本地 " + localAll + " · 微信 " + weAll + "）"
+      : "共 " + shelfBooks.length + " 本（本地 " + localAll + " · 微信 " + weAll + "）";
 
     if (!filtered.length) {
       const div = document.createElement("div");
@@ -662,7 +698,7 @@
     for (const b of filtered) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "book-item" + (currentBook && currentBook.bookId === b.bookId ? " active" : "");
+      btn.className = "book-item" + (currentBook && bookKey(currentBook) === bookKey(b) ? " active" : "");
       btn.title = b.title + (b.author ? " · " + b.author : "") + " · 点击进入本书聊天框";
       const title = document.createElement("div");
       title.className = "book-title";
@@ -673,7 +709,8 @@
       author.className = "book-author";
       author.textContent = b.author || "未知作者";
       const pct = document.createElement("span");
-      pct.textContent = (b.format || "") + " · " + (b.progress || 0) + "%";
+      pct.className = "book-source " + (b.source || "weread");
+      pct.textContent = (b.source === "local" ? "本地" : "微信") + " · " + (b.format || "") + " · " + (b.progress || 0) + "%";
       meta.appendChild(author);
       meta.appendChild(pct);
       btn.appendChild(title);
@@ -715,14 +752,15 @@
     opts = opts || {};
     if (!book || !book.bookId) return;
     const alreadyLoading = !!opts.alreadyLoading;
-    if (activeBookId && activeBookId !== book.bookId) saveMessages();
+    const key = bookKey(book);
+    if (activeBookId && activeBookId !== key) saveMessages();
     currentBook = book;
-    activeBookId = book.bookId;
+    activeBookId = key;
     resetActiveClock();
     migrateLegacyFor(book);
     updateHeader();
     renderShelf();
-    messages = threadFor(book.bookId);
+    messages = threadFor(key);
     if (messages.length) {
       renderMessages();
       if (!alreadyLoading) setLoading(false);
@@ -744,7 +782,7 @@
       });
       const data = await resp.json();
       hideLoading();
-      if (activeBookId !== book.bookId) return;
+      if (activeBookId !== key) return;
       if (data.renderStyle) renderStyle = data.renderStyle;
       if (data.currentBook) currentBook = data.currentBook;
       applyCommandBanner(data);
@@ -758,7 +796,7 @@
       if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
     } catch (e) {
       hideLoading();
-      if (activeBookId === book.bookId) {
+      if (activeBookId === key) {
         addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true, persist: true });
       }
     } finally {
@@ -768,7 +806,7 @@
 
   async function switchBook(book) {
     if (loading || !book) return;
-    if (activeBookId === book.bookId) {
+    if (activeBookId === bookKey(book)) {
       els.commandInput.focus();
       return;
     }
@@ -779,7 +817,7 @@
       const resp = await fetch("/api/select", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookId: book.bookId }),
+        body: JSON.stringify({ bookId: book.bookId, source: book.source || "weread" }),
       });
       const data = await resp.json();
       if (!data.ok) {
@@ -796,6 +834,52 @@
       updateQuickActions();
       els.commandInput.focus();
     }
+  }
+
+async function importFiles(files) {
+    const list = Array.from(files || []);
+    if (!list.length) return;
+    const allowed = /\.(txt|epub|md|markdown|html|htm)$/i;
+    const lines = [];
+    let failed = 0;
+    for (const file of list) {
+      if (!allowed.test(file.name)) {
+        lines.push("跳过 " + file.name + "：暂只支持 txt / epub / md / html");
+        failed += 1;
+        continue;
+      }
+      try {
+        const resp = await fetch("/api/import", {
+          method: "POST",
+          headers: {
+            "X-Filename": encodeURIComponent(file.name),
+            "Content-Type": "application/octet-stream",
+          },
+          body: file,
+        });
+        const data = await resp.json();
+        if (data.ok) {
+          if (data.skipped) lines.push("跳过导入：" + data.title + "（文件已存在且内容相同）");
+          else lines.push("已导入本地图书：" + data.title + "（编号 " + data.bookId + "）");
+        } else {
+          failed += 1;
+          lines.push("导入失败 " + file.name + "：" + (data.text || "未知错误"));
+        }
+      } catch (e) {
+        failed += 1;
+        lines.push("导入失败 " + file.name + "：无法连接本地服务");
+      }
+    }
+    if (lines.length) {
+      const msg = lines.join("\n");
+      if (activeBookId) addMessage("assistant", msg, { style: "plain", error: failed === list.length });
+      else {
+        els.messages.appendChild(buildAssistantMessage({
+          role: "assistant", text: msg, time: nowTime(), style: "plain", error: failed === list.length,
+        }));
+      }
+    }
+    await loadShelf(false);
   }
 
   async function loadShelf(showSkeleton) {
@@ -819,7 +903,7 @@
       shelfBooks = data.books || [];
       const serverBook = data.currentBook && data.currentBook.bookId ? data.currentBook : null;
       if (serverBook) {
-        if (!activeBookId || activeBookId !== serverBook.bookId) {
+        if (!activeBookId || activeBookId !== bookKey(serverBook)) {
           migrateLegacyFor(serverBook);
           await activateBook(serverBook, { autoFetch: true });
         } else {
@@ -889,17 +973,18 @@
       }
       if (data.renderStyle) renderStyle = data.renderStyle;
       const newBook = data.currentBook && data.currentBook.bookId ? data.currentBook : null;
-      const bookChanged = !!(newBook && newBook.bookId !== beforeBookId);
+      const newKey = bookKey(newBook);
+      const bookChanged = !!(newBook && newKey && newKey !== beforeBookId);
       if (bookChanged) {
         if (messages.length && messages[messages.length - 1] === userMsg) {
           messages.pop();
           if (beforeBookId) saveMessages();
         }
-        activeBookId = newBook.bookId;
+        activeBookId = newKey;
         currentBook = newBook;
         resetActiveClock();
         migrateLegacyFor(newBook);
-        messages = threadFor(newBook.bookId);
+        messages = threadFor(newKey);
         messages.push(userMsg);
         saveMessages();
         renderMessages();
@@ -985,6 +1070,39 @@
       sendCommand(els.commandInput.value);
     });
     els.shelfSearch.addEventListener("input", renderShelf);
+    loadShelfSource();
+    els.importBtn.addEventListener("click", function () { els.fileInput.click(); });
+    els.fileInput.addEventListener("change", function () {
+      importFiles(els.fileInput.files);
+      els.fileInput.value = "";
+    });
+    els.sourceTabs.addEventListener("click", function (ev) {
+      const btn = ev.target.closest ? ev.target.closest(".source-tab") : null;
+      if (!btn) return;
+      shelfSource = btn.dataset.source || "all";
+      try { localStorage.setItem(SHELF_SOURCE_KEY, shelfSource); } catch (e) {}
+      updateSourceTabs();
+      renderShelf();
+    });
+    let dragDepth = 0;
+    window.addEventListener("dragover", function (ev) {
+      if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).indexOf("Files") >= 0) {
+        ev.preventDefault();
+        document.body.classList.add("drag-files");
+      }
+    });
+    window.addEventListener("dragleave", function (ev) {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) document.body.classList.remove("drag-files");
+    });
+    window.addEventListener("drop", function (ev) {
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+        ev.preventDefault();
+        dragDepth = 0;
+        document.body.classList.remove("drag-files");
+        importFiles(ev.dataTransfer.files);
+      }
+    });
     els.commandInput.addEventListener("keydown", function (ev) {
       if (ev.key === "ArrowUp" && commandHistory.length && els.commandInput.value.trim() === "") {
         ev.preventDefault();

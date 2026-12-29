@@ -16,8 +16,17 @@
           <div class="brand-sub">本地阅读窗口</div>
         </div>
       </div>
-      <div class="search-wrap">
-        <input id="shelfSearch" type="text" autocomplete="off" placeholder="筛选书架...">
+      <div class="search-wrap shelf-tools">
+        <div class="search-row">
+          <input id="shelfSearch" type="text" autocomplete="off" placeholder="筛选书架...">
+          <button id="importBtn" class="import-btn" type="button" title="导入本地图书（txt/epub/md/html）">导入</button>
+        </div>
+        <input id="fileInput" type="file" multiple accept=".txt,.epub,.md,.markdown,.html,.htm" hidden>
+        <div class="source-tabs" id="sourceTabs">
+          <button type="button" class="source-tab active" data-source="all">全部</button>
+          <button type="button" class="source-tab" data-source="weread">微信读书</button>
+          <button type="button" class="source-tab" data-source="local">本地</button>
+        </div>
       </div>
       <div class="shelf-meta" id="shelfMeta">正在读取书架...</div>
       <div class="book-list" id="bookList"></div>
