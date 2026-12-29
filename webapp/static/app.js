@@ -8,7 +8,10 @@
   const ROLES_KEY = "weread-reader-roles-v1";
   const TITLE_KEY = "weread-reader-top-title-v1";
   const SHELF_SOURCE_KEY = "weread-reader-shelf-source-v1";
+  const TYPO_KEY = "weread-reader-typography-v1";
+  const MODE_KEY = "weread-reader-reading-mode-v1";
   const DEFAULT_TITLE = "微信读书阅读窗口";
+  const DEFAULT_TYPO = { fontSize: 15, lineHeight: 1.85, width: 880, paraGap: 12, family: "system", indent: false };
   const HEARTBEAT_INTERVAL_MS = 30000;
   const HEARTBEAT_IDLE_MS = 120000;
   const MAX_MESSAGES = 160;
@@ -51,6 +54,17 @@
     roleAssistantAvatar: document.getElementById("roleAssistantAvatar"),
     roleReset: document.getElementById("roleReset"),
     roleSave: document.getElementById("roleSave"),
+    readingModeSwitch: document.getElementById("readingModeSwitch"),
+    typoFontSize: document.getElementById("typoFontSize"),
+    typoLineHeight: document.getElementById("typoLineHeight"),
+    typoWidth: document.getElementById("typoWidth"),
+    typoParaGap: document.getElementById("typoParaGap"),
+    typoFamily: document.getElementById("typoFamily"),
+    typoIndent: document.getElementById("typoIndent"),
+    typoFontSizeVal: document.getElementById("typoFontSizeVal"),
+    typoLineHeightVal: document.getElementById("typoLineHeightVal"),
+    typoWidthVal: document.getElementById("typoWidthVal"),
+    typoParaGapVal: document.getElementById("typoParaGapVal"),
   };
 
   let messages = [];
@@ -72,6 +86,9 @@
   let lastActiveTick = Date.now();
   let lastUserActivity = Date.now();
   let heartbeatInFlight = false;
+  let typo = Object.assign({}, DEFAULT_TYPO);
+  let readingMode = "append";
+  let scrollPositions = {};
 
   function showBanner(text, type, force) {
     if (!text) return;
@@ -383,8 +400,137 @@
     try { localStorage.setItem(TITLE_KEY, customTitle); } catch (e) {}
   }
 
+  function applyTypography() {
+    const root = document.documentElement.style;
+    root.setProperty("--reading-font-size", typo.fontSize + "px");
+    root.setProperty("--reading-line-height", String(typo.lineHeight));
+    root.setProperty("--reading-max-width", typo.width + "px");
+    root.setProperty("--reading-para-gap", typo.paraGap + "px");
+    root.setProperty("--reading-font-family", typo.family === "serif" ? '"Songti SC", "Noto Serif CJK SC", "STSong", Georgia, serif' : "var(--font)");
+    root.setProperty("--reading-indent", typo.indent ? "2em" : "0px");
+  }
+
+  function loadTypography() {
+    typo = Object.assign({}, DEFAULT_TYPO);
+    try {
+      const raw = localStorage.getItem(TYPO_KEY);
+      if (raw) {
+        const v = JSON.parse(raw);
+        if (v && typeof v === "object") {
+          if (Number.isFinite(Number(v.fontSize))) typo.fontSize = Math.min(22, Math.max(13, Number(v.fontSize)));
+          if (Number.isFinite(Number(v.lineHeight))) typo.lineHeight = Math.min(2.4, Math.max(1.4, Number(v.lineHeight)));
+          if (Number.isFinite(Number(v.width))) typo.width = Math.min(1100, Math.max(600, Number(v.width)));
+          if (Number.isFinite(Number(v.paraGap))) typo.paraGap = Math.min(28, Math.max(4, Number(v.paraGap)));
+          if (v.family === "serif" || v.family === "system") typo.family = v.family;
+          typo.indent = !!v.indent;
+        }
+      }
+    } catch (e) {}
+    applyTypography();
+  }
+
+  function saveTypography() {
+    try { localStorage.setItem(TYPO_KEY, JSON.stringify(typo)); } catch (e) {}
+  }
+
+  function syncTypoLabels() {
+    els.typoFontSizeVal.textContent = typo.fontSize + "px";
+    els.typoLineHeightVal.textContent = Number(typo.lineHeight).toFixed(1);
+    els.typoWidthVal.textContent = typo.width + "px";
+    els.typoParaGapVal.textContent = typo.paraGap + "px";
+  }
+
+  function loadReadingMode() {
+    readingMode = "append";
+    try {
+      const v = localStorage.getItem(MODE_KEY);
+      if (v === "append" || v === "chapter" || v === "replace") readingMode = v;
+    } catch (e) {}
+    updateModeTabs();
+  }
+
+  function updateModeTabs() {
+    if (!els.readingModeSwitch) return;
+    Array.from(els.readingModeSwitch.querySelectorAll(".mode-btn")).forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset.mode === readingMode);
+    });
+  }
+
+  function setReadingMode(mode) {
+    if (mode !== "append" && mode !== "chapter" && mode !== "replace") return;
+    readingMode = mode;
+    try { localStorage.setItem(MODE_KEY, mode); } catch (e) {}
+    updateModeTabs();
+  }
+
+  function isReadingCommand(cmd) {
+    const c = String(cmd || "").trim();
+    if (/^(?:打开|读)(?:\s|$)/.test(c)) return true;
+    if (/^(?:下一页|下页|继续|next|上一页|上页|prev|当前页|刷新|整章|整章模式|下一章|上一章)$/.test(c)) return true;
+    return /^(?:跳到\s*)?第\s*\d+\s*(?:章|页)$/.test(c);
+  }
+
+  function effectiveCommand(cmd) {
+    const c = String(cmd || "").trim();
+    if (readingMode === "chapter") {
+      if (/^(?:下一页|下页|继续|next)$/.test(c)) return "下一章";
+      if (/^(?:上一页|上页|prev)$/.test(c)) return "上一章";
+      if (/^(?:当前页|刷新)$/.test(c)) return "整章";
+    }
+    return c;
+  }
+
+  function commandKind(cmd) {
+    if (/^目录/.test(cmd)) return "toc";
+    if (/^(?:搜索|搜|找)/.test(cmd)) return "search";
+    if (isReadingCommand(cmd)) return "reading";
+    return "chat";
+  }
+
+  function rememberScroll() {
+    if (activeBookId) scrollPositions[activeBookId] = els.messagesWrap ? els.messagesWrap.scrollTop : 0;
+  }
+
+  function appendAssistantResult(text, style, error, kind, cached) {
+    if (readingMode === "replace" && kind === "reading") {
+      let idx = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].kind === "reading") { idx = i; break; }
+      }
+      if (idx >= 0) {
+        messages[idx] = {
+          role: "assistant",
+          text: text || "",
+          time: nowTime(),
+          style: style || renderStyle,
+          error: !!error,
+          welcome: false,
+          kind: "reading",
+          cached: !!cached,
+        };
+        saveMessages();
+        renderMessages();
+        return;
+      }
+    }
+    addMessage("assistant", text, {
+      style: style,
+      error: error,
+      persist: true,
+      kind: kind,
+      cached: cached,
+    });
+  }
+
   function fillRoleModal() {
     els.topTitleInput.value = customTitle;
+    els.typoFontSize.value = typo.fontSize;
+    els.typoLineHeight.value = typo.lineHeight;
+    els.typoWidth.value = typo.width;
+    els.typoParaGap.value = typo.paraGap;
+    els.typoFamily.value = typo.family;
+    els.typoIndent.checked = !!typo.indent;
+    syncTypoLabels();
     els.roleUserName.value = roles.user.name;
     els.roleUserAvatar.value = roles.user.avatar;
     els.roleAssistantName.value = roles.assistant.name;
@@ -408,6 +554,14 @@
     const aName = (els.roleAssistantName.value || "").trim();
     const aAvatar = (els.roleAssistantAvatar.value || "").trim();
     saveTitle(titleValue);
+    typo.fontSize = Math.min(22, Math.max(13, Number(els.typoFontSize.value) || DEFAULT_TYPO.fontSize));
+    typo.lineHeight = Math.min(2.4, Math.max(1.4, Number(els.typoLineHeight.value) || DEFAULT_TYPO.lineHeight));
+    typo.width = Math.min(1100, Math.max(600, Number(els.typoWidth.value) || DEFAULT_TYPO.width));
+    typo.paraGap = Math.min(28, Math.max(4, Number(els.typoParaGap.value) || DEFAULT_TYPO.paraGap));
+    typo.family = els.typoFamily.value === "serif" ? "serif" : "system";
+    typo.indent = !!els.typoIndent.checked;
+    saveTypography();
+    applyTypography();
     roles.user.name = (uName || DEFAULT_ROLES.user.name).slice(0, 20);
     roles.user.avatar = uAvatar || DEFAULT_ROLES.user.avatar;
     roles.assistant.name = (aName || DEFAULT_ROLES.assistant.name).slice(0, 20);
@@ -420,6 +574,9 @@
 
   function resetRoles() {
     saveTitle(DEFAULT_TITLE);
+    typo = Object.assign({}, DEFAULT_TYPO);
+    saveTypography();
+    applyTypography();
     roles.user = Object.assign({}, DEFAULT_ROLES.user);
     roles.assistant = Object.assign({}, DEFAULT_ROLES.assistant);
     saveRoles();
@@ -441,6 +598,44 @@
       el.appendChild(img);
     } else {
       el.textContent = Array.from(avatar).slice(0, 2).join("");
+    }
+  }
+
+  function renderPlainText(text) {
+    const parts = String(text || "").replace(/\r\n/g, "\n").split(/\n\s*\n/);
+    return parts.map(function (part) {
+      return "<p>" + escapeHtml(part).replace(/\n/g, "<br>") + "</p>";
+    }).join("");
+  }
+
+  function renderInteractiveInto(container, text, kind) {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    for (const raw of lines) {
+      const line = raw.replace(/\s+$/, "");
+      if (!line.trim()) continue;
+      let cmd = "";
+      if (kind === "toc") {
+        const m = line.match(/^[▶\s]*(\d+)\.\s+/);
+        if (m) cmd = "第" + m[1] + "章";
+      } else if (kind === "search") {
+        const m = line.match(/^\s*(\d+)\.\s+第\s*(\d+)\s*([章页])/);
+        if (m) cmd = "第" + m[2] + (m[3] === "章" ? "章" : "页");
+      }
+      if (cmd) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "link-line";
+        btn.textContent = line.trim();
+        btn.addEventListener("click", function () {
+          if (!loading) sendCommand(cmd);
+        });
+        container.appendChild(btn);
+      } else {
+        const div = document.createElement("div");
+        div.className = "link-text";
+        div.textContent = line;
+        container.appendChild(div);
+      }
     }
   }
 
@@ -468,17 +663,27 @@
       stamp.textContent = msg.time;
       roleRow.appendChild(stamp);
     }
+    if (msg.cached) {
+      const tag = document.createElement("span");
+      tag.className = "cache-tag";
+      tag.textContent = "缓存";
+      tag.title = "内容来自本地缓存";
+      roleRow.appendChild(tag);
+    }
 
     const bubble = document.createElement("div");
     bubble.className = "bubble";
     if (msg.error) bubble.classList.add("error");
     if (msg.welcome) bubble.classList.add("welcome");
-    if (msg.style === "markdown" && !msg.welcome) {
+    if (msg.kind === "toc" || msg.kind === "search") {
+      bubble.classList.add("interactive");
+      renderInteractiveInto(bubble, msg.text || "", msg.kind);
+    } else if (msg.style === "markdown" && !msg.welcome) {
       bubble.classList.add("md-body");
       bubble.innerHTML = renderMarkdown(msg.text || "");
     } else {
-      bubble.classList.add("plain");
-      bubble.textContent = msg.text || "";
+      bubble.classList.add("plain-body");
+      bubble.innerHTML = renderPlainText(msg.text || "");
     }
 
     main.appendChild(roleRow);
@@ -524,17 +729,23 @@
     return row;
   }
 
-  function renderMessages() {
+  function renderMessages(scrollTopValue) {
     els.messages.innerHTML = "";
     if (!messages.length) {
       addWelcome();
-      scrollToBottom(true);
+      if (typeof scrollTopValue === "number") {
+        requestAnimationFrame(function () { els.messagesWrap.scrollTop = scrollTopValue; });
+      } else scrollToBottom(true);
       return;
     }
     for (const msg of messages) {
       els.messages.appendChild(msg.role === "user" ? buildUserMessage(msg) : buildAssistantMessage(msg));
     }
-    scrollToBottom(true);
+    if (typeof scrollTopValue === "number") {
+      requestAnimationFrame(function () { els.messagesWrap.scrollTop = scrollTopValue; });
+    } else {
+      scrollToBottom(true);
+    }
   }
 
   function addMessage(role, text, opts) {
@@ -546,6 +757,8 @@
       style: opts.style || (role === "assistant" ? renderStyle : "plain"),
       error: !!opts.error,
       welcome: !!opts.welcome,
+      kind: opts.kind || "",
+      cached: !!opts.cached,
     };
     if (opts.persist !== false) {
       messages.push(msg);
@@ -755,7 +968,10 @@
     if (!book || !book.bookId) return;
     const alreadyLoading = !!opts.alreadyLoading;
     const key = bookKey(book);
-    if (activeBookId && activeBookId !== key) saveMessages();
+    if (activeBookId && activeBookId !== key) {
+      rememberScroll();
+      saveMessages();
+    }
     currentBook = book;
     activeBookId = key;
     resetActiveClock();
@@ -764,7 +980,7 @@
     renderShelf();
     messages = threadFor(key);
     if (messages.length) {
-      renderMessages();
+      renderMessages(scrollPositions[key]);
       if (!alreadyLoading) setLoading(false);
       return;
     }
@@ -780,7 +996,7 @@
       const resp = await fetch("/api/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command: "当前页" }),
+        body: JSON.stringify({ command: readingMode === "chapter" ? "整章" : "当前页" }),
       });
       const data = await resp.json();
       hideLoading();
@@ -788,18 +1004,20 @@
       if (data.renderStyle) renderStyle = data.renderStyle;
       if (data.currentBook) currentBook = data.currentBook;
       applyCommandBanner(data);
-      addMessage("assistant", data.text || "（无返回内容）", {
-        style: data.renderStyle || "classic",
-        error: !data.ok,
-        persist: true,
-      });
+      appendAssistantResult(
+        data.text || "（无返回内容）",
+        data.renderStyle || "classic",
+        !data.ok,
+        "reading",
+        !!data.cached
+      );
       updateHeader();
       renderShelf();
       if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
     } catch (e) {
       hideLoading();
       if (activeBookId === key) {
-        addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true, persist: true });
+        appendAssistantResult("无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", "classic", true, "reading", false);
       }
     } finally {
       if (!alreadyLoading) setLoading(false);
@@ -812,7 +1030,10 @@
       els.commandInput.focus();
       return;
     }
-    if (activeBookId) saveMessages();
+    if (activeBookId) {
+      rememberScroll();
+      saveMessages();
+    }
     if (activeBookId) await flushHeartbeat(false);
     setLoading(true);
     try {
@@ -950,14 +1171,19 @@ async function importFiles(files) {
   }
 
   async function sendCommand(text) {
-    const cmd = String(text || "").trim();
-    if (!cmd || loading) return;
-    pushHistory(cmd);
+    const displayedCmd = String(text || "").trim();
+    if (!displayedCmd || loading) return;
+    const cmd = effectiveCommand(displayedCmd);
+    pushHistory(displayedCmd);
     if (/^(?:打开|读)(?:\s|$)/.test(cmd)) {
       await flushHeartbeat(false);
     }
     const beforeBookId = activeBookId;
-    const userMsg = addMessage("user", cmd, { persist: true });
+    const readingCmd = isReadingCommand(cmd) || isReadingCommand(displayedCmd);
+    let userMsg = null;
+    if (!(readingMode === "replace" && readingCmd)) {
+      userMsg = addMessage("user", displayedCmd, { persist: true });
+    }
     els.commandInput.value = "";
     setLoading(true);
     showLoading();
@@ -977,27 +1203,32 @@ async function importFiles(files) {
       const newBook = data.currentBook && data.currentBook.bookId ? data.currentBook : null;
       const newKey = bookKey(newBook);
       const bookChanged = !!(newBook && newKey && newKey !== beforeBookId);
+      const kind = data.ok ? commandKind(cmd) : "chat";
+      const cached = !!data.cached;
       if (bookChanged) {
-        if (messages.length && messages[messages.length - 1] === userMsg) {
+        if (userMsg && messages.length && messages[messages.length - 1] === userMsg) {
           messages.pop();
           if (beforeBookId) saveMessages();
         }
+        rememberScroll();
         activeBookId = newKey;
         currentBook = newBook;
         resetActiveClock();
         migrateLegacyFor(newBook);
         messages = threadFor(newKey);
-        messages.push(userMsg);
+        if (userMsg) messages.push(userMsg);
         saveMessages();
-        renderMessages();
+        renderMessages(scrollPositions[newKey]);
         updateHeader();
         renderShelf();
         applyCommandBanner(data);
-        addMessage("assistant", data.text || "（无返回内容）", {
-          style: data.renderStyle || "classic",
-          error: !data.ok,
-          persist: true,
-        });
+        appendAssistantResult(
+          data.text || "（无返回内容）",
+          data.renderStyle || "classic",
+          !data.ok,
+          kind,
+          cached
+        );
         if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
         return;
       }
@@ -1009,15 +1240,17 @@ async function importFiles(files) {
         updateHeader();
       }
       applyCommandBanner(data);
-      addMessage("assistant", data.text || "（无返回内容）", {
-        style: data.renderStyle || "classic",
-        error: !data.ok,
-        persist: true,
-      });
+      appendAssistantResult(
+        data.text || "（无返回内容）",
+        data.renderStyle || "classic",
+        !data.ok,
+        kind,
+        cached
+      );
       if (data.ok) setTimeout(function () { loadShelf(false); }, 500);
     } catch (e) {
       hideLoading();
-      addMessage("assistant", "无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", { error: true, persist: true });
+      appendAssistantResult("无法连接本地阅读服务。请确认项目脚本正在运行（127.0.0.1:8765）。", "classic", true, "reading", false);
     } finally {
       setLoading(false);
       els.commandInput.focus();
@@ -1044,6 +1277,8 @@ async function importFiles(files) {
     initTheme();
     loadTitle();
     loadRoles();
+    loadTypography();
+    loadReadingMode();
     loadHistory();
     loadThreads();
     messages = [];
@@ -1078,6 +1313,47 @@ async function importFiles(files) {
     els.fileInput.addEventListener("change", function () {
       importFiles(els.fileInput.files);
       els.fileInput.value = "";
+    });
+    els.readingModeSwitch.addEventListener("click", function (ev) {
+      const btn = ev.target.closest ? ev.target.closest(".mode-btn") : null;
+      if (btn) setReadingMode(btn.dataset.mode);
+    });
+    [["typoFontSize", "fontSize"], ["typoLineHeight", "lineHeight"], ["typoWidth", "width"], ["typoParaGap", "paraGap"]].forEach(function (pair) {
+      els[pair[0]].addEventListener("input", function () {
+        typo[pair[1]] = Number(els[pair[0]].value);
+        syncTypoLabels();
+        applyTypography();
+      });
+    });
+    els.typoFamily.addEventListener("change", function () {
+      typo.family = els.typoFamily.value;
+      applyTypography();
+    });
+    els.typoIndent.addEventListener("change", function () {
+      typo.indent = !!els.typoIndent.checked;
+      applyTypography();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (!els.roleModal.hidden) return;
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
+        ev.preventDefault();
+        els.shelfSearch.focus();
+        els.shelfSearch.select();
+        return;
+      }
+      const el = document.activeElement;
+      const tag = el && el.tagName ? el.tagName.toLowerCase() : "";
+      const typing = tag === "input" || tag === "textarea" || tag === "select" || (el && el.isContentEditable);
+      if (typing && el !== els.commandInput) return;
+      const emptyCommandInput = el === els.commandInput && !els.commandInput.value;
+      if (typing && !emptyCommandInput) return;
+      if (ev.key === "PageDown" || ev.key === "ArrowRight" || (ev.key === " " && !ev.shiftKey)) {
+        ev.preventDefault();
+        sendCommand("下一页");
+      } else if (ev.key === "PageUp" || ev.key === "ArrowLeft" || (ev.key === " " && ev.shiftKey)) {
+        ev.preventDefault();
+        sendCommand("上一页");
+      }
     });
     els.sourceTabs.addEventListener("click", function (ev) {
       const btn = ev.target.closest ? ev.target.closest(".source-tab") : null;

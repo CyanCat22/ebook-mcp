@@ -24,6 +24,12 @@
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --reading-font-size: 15px;
+  --reading-line-height: 1.85;
+  --reading-font-family: var(--font);
+  --reading-max-width: 880px;
+  --reading-para-gap: 12px;
+  --reading-indent: 0px;
 }
 
 html[data-theme="light"] {
@@ -447,7 +453,7 @@ body.drag-files .sidebar {
 }
 
 .messages {
-  max-width: 880px;
+  max-width: var(--reading-max-width);
   margin: 0 auto;
   padding: 26px 24px 36px;
   display: flex;
@@ -550,7 +556,9 @@ body.drag-files .sidebar {
   border-radius: 0;
   padding: 0;
   color: var(--text);
-  line-height: 1.85;
+  font-size: var(--reading-font-size);
+  line-height: var(--reading-line-height);
+  font-family: var(--reading-font-family);
   word-break: break-word;
   box-shadow: none;
 }
@@ -573,6 +581,43 @@ body.drag-files .sidebar {
   padding: 0;
 }
 
+.msg.assistant .bubble.interactive {
+  padding: 0;
+  white-space: normal;
+  font-size: var(--reading-font-size);
+  line-height: var(--reading-line-height);
+  font-family: var(--reading-font-family);
+}
+
+.link-line, .link-text {
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.link-line { cursor: pointer; }
+.link-line:hover { background: var(--accent-soft); color: var(--accent); }
+
+.cache-tag {
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+
 .msg .stamp {
   margin-left: 2px;
   font-size: 10.5px;
@@ -586,8 +631,12 @@ body.drag-files .sidebar {
 .md-body h1 { font-size: 19px; line-height: 1.4; margin: 0 0 12px; letter-spacing: 0.1px; }
 .md-body h2 { font-size: 16.5px; line-height: 1.45; margin: 16px 0 8px; }
 .md-body h3 { font-size: 14.5px; line-height: 1.5; margin: 2px 0 8px; color: var(--text); }
-.md-body p { margin: 0 0 12px; }
+.md-body p { margin: 0 0 var(--reading-para-gap); text-indent: var(--reading-indent); }
 .md-body p:last-child { margin-bottom: 0; }
+.plain-body { white-space: normal; }
+.plain-body p { margin: 0 0 var(--reading-para-gap); text-indent: var(--reading-indent); white-space: pre-wrap; }
+.plain-body p:last-child { margin-bottom: 0; }
+.md-body blockquote p { text-indent: 0; }
 .md-body blockquote {
   margin: 8px 0 12px;
   padding: 7px 12px;
@@ -704,6 +753,46 @@ body.drag-files .sidebar {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.field-row select {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  padding: 0 8px;
+  outline: none;
+}
+
+.field-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  accent-color: var(--accent);
+  background: transparent;
+}
+
+.field-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.range-row em {
+  width: 42px;
+  flex: 0 0 42px;
+  text-align: right;
+  color: var(--muted);
+  font-style: normal;
+  font-size: 11.5px;
+}
+
 .role-hint {
   color: var(--muted);
   font-size: 11.5px;
@@ -780,7 +869,7 @@ body.drag-files .sidebar {
 }
 
 .quick-actions {
-  max-width: 880px;
+  max-width: var(--reading-max-width);
   margin: 0 auto 8px;
   padding: 0 4px;
   display: flex;
@@ -810,8 +899,31 @@ body.drag-files .sidebar {
   cursor: not-allowed;
 }
 
+.mode-switch {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+}
+
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mode-btn:hover { color: var(--text); }
+.mode-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
 .composer-box {
-  max-width: 880px;
+  max-width: var(--reading-max-width);
   margin: 0 auto;
   display: flex;
   gap: 8px;
@@ -859,7 +971,7 @@ body.drag-files .sidebar {
 .send-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .composer-hint {
-  max-width: 880px;
+  max-width: var(--reading-max-width);
   margin: 8px auto 0;
   padding: 0 4px;
   color: var(--muted-2);

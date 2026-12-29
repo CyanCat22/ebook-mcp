@@ -49,6 +49,7 @@ _READER_CACHE = {}
 _CHAPTER_CACHE = OrderedDict()
 _CHAPTER_CACHE_MAX = 40
 _CHAPTER_CACHE_LOCK = threading.Lock()
+_CHAPTER_ORIGIN = {}
 _HTTP_LOCK = threading.Lock()
 _HTTP_LAST = 0.0
 _HTTP_MIN_INTERVAL = float(os.environ.get("EBOOK_MCP_WEREAD_MIN_INTERVAL", "0.12") or 0.12)
@@ -745,17 +746,30 @@ def fetch_chapter_blocks(book, reader, chapter):
     with _CHAPTER_CACHE_LOCK:
         if key in _CHAPTER_CACHE:
             _CHAPTER_CACHE.move_to_end(key)
+            _CHAPTER_ORIGIN[key] = "cache"
             return _CHAPTER_CACHE[key]
     cached = weread_cache.get_chapter(bid, uid)
     if cached is not None:
         _cache_put(key, cached)
+        _CHAPTER_ORIGIN[key] = "cache"
         return cached
     blocks = _with_session_retry(
         lambda: _fetch_chapter_blocks_network(book, reader, chapter)
     )
     weread_cache.put_chapter(bid, uid, blocks)
     _cache_put(key, blocks)
+    _CHAPTER_ORIGIN[key] = "network"
     return blocks
+
+
+def chapter_is_cached(book_id, chapter_uid):
+    key = _chapter_cache_key(book_id, chapter_uid)
+    origin = _CHAPTER_ORIGIN.get(key)
+    if origin in ("memory", "cache"):
+        return True
+    if origin == "network":
+        return False
+    return weread_cache.chapter_exists(book_id, chapter_uid)
 
 
 def _chapter_is_cached(book_id, chapter_uid):

@@ -62,6 +62,11 @@
           <button type="button" class="quick-btn" id="btnPrevPage" title="读取上一页并追加到消息流">上一页</button>
           <button type="button" class="quick-btn" id="btnNextPage" title="读取下一页并追加到消息流">下一页</button>
           <button type="button" class="quick-btn" id="btnNextChapter" title="读取下一章整章内容并追加到消息流">下一章</button>
+          <div class="mode-switch" id="readingModeSwitch" role="group" aria-label="阅读模式">
+            <button type="button" class="mode-btn" data-mode="append">逐页</button>
+            <button type="button" class="mode-btn" data-mode="chapter">整章</button>
+            <button type="button" class="mode-btn" data-mode="replace">替换</button>
+          </div>
         </div>
         <div class="composer-box">
           <input id="commandInput" type="text" autocomplete="off" spellcheck="false"
@@ -84,6 +89,15 @@
         <label class="field-row"><span>标题</span><input id="topTitleInput" type="text" maxlength="40" placeholder="微信读书阅读窗口"></label>
       </div>
       <div class="role-group">
+        <div class="role-group-title">阅读排版</div>
+        <label class="field-row range-row"><span>字号</span><input id="typoFontSize" type="range" min="13" max="22" step="1"><em id="typoFontSizeVal"></em></label>
+        <label class="field-row range-row"><span>行高</span><input id="typoLineHeight" type="range" min="1.4" max="2.4" step="0.1"><em id="typoLineHeightVal"></em></label>
+        <label class="field-row range-row"><span>宽度</span><input id="typoWidth" type="range" min="600" max="1100" step="20"><em id="typoWidthVal"></em></label>
+        <label class="field-row range-row"><span>段距</span><input id="typoParaGap" type="range" min="4" max="28" step="2"><em id="typoParaGapVal"></em></label>
+        <label class="field-row"><span>字体</span><select id="typoFamily"><option value="system">无衬线</option><option value="serif">宋体</option></select></label>
+        <label class="field-row"><span>缩进</span><input id="typoIndent" type="checkbox"></label>
+      </div>
+      <div class="role-group">
         <div class="role-group-title">我的角色</div>
         <label class="field-row"><span>名称</span><input id="roleUserName" type="text" maxlength="20" placeholder="我"></label>
         <label class="field-row"><span>头像</span><input id="roleUserAvatar" type="text" maxlength="200" placeholder="文字 / 表情，或图片 URL"></label>
@@ -93,7 +107,6 @@
         <label class="field-row"><span>名称</span><input id="roleAssistantName" type="text" maxlength="20" placeholder="微信读书"></label>
         <label class="field-row"><span>头像</span><input id="roleAssistantAvatar" type="text" maxlength="200" placeholder="文字 / 表情，或图片 URL"></label>
       </div>
-      <div class="role-hint">头像支持 1–2 个字符 / 表情，或 http(s) 图片地址。</div>
       <div class="modal-actions">
         <button type="button" class="ghost-btn" id="roleReset">恢复默认</button>
         <button type="button" class="primary-btn" id="roleSave">保存</button>

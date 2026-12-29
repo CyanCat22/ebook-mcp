@@ -928,6 +928,20 @@ def heartbeat_response(data):
         }
 
 
+def _is_reading_command(raw):
+    cmd = re.sub(r"[\u3000]+", " ", (raw or "").strip())
+    cmd = re.sub(r"^[/／]+", "", cmd).strip()
+    if not cmd:
+        return False
+    if re.match(r"^(?:[lL]?[oO]?[aA]?[dD]?\s*)?(?:打开|读)(?:\s|$)", cmd):
+        return True
+    if cmd in ("下一页", "下页", "继续", "next", "上一页", "上页", "prev", "当前页", "刷新", "整章", "整章模式", "下一章", "上一章"):
+        return True
+    if re.match(r"^(?:跳到\s*)?第\s*\d+\s*[章页]$", cmd):
+        return True
+    return False
+
+
 def command_response(raw):
     try:
         result = handle_command(raw)
@@ -936,6 +950,15 @@ def command_response(raw):
             result["text"] = _strip_book_title(result["text"], book.get("title") or "")
         result["renderStyle"] = current_style_value()
         result["currentBook"] = book if book else None
+        result["cached"] = False
+        if book and book.get("source") == "weread" and _is_reading_command(raw):
+            try:
+                saved = weread._load_progress(book) or {}
+                uid = saved.get("chapterUid")
+                if uid is not None:
+                    result["cached"] = bool(weread.chapter_is_cached(str(book.get("bookId")), uid))
+            except Exception:
+                pass
         result.setdefault("syncError", sync_error_text())
         return result
     except ToolError as exc:
