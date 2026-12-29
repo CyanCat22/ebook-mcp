@@ -36,6 +36,7 @@
     composer: document.getElementById("composer"),
     commandInput: document.getElementById("commandInput"),
     sendBtn: document.getElementById("sendBtn"),
+    btnPrevChapter: document.getElementById("btnPrevChapter"),
     btnPrevPage: document.getElementById("btnPrevPage"),
     btnNextPage: document.getElementById("btnNextPage"),
     btnNextChapter: document.getElementById("btnNextChapter"),
@@ -120,6 +121,7 @@
 
   function updateQuickActions() {
     const disabled = loading || !currentBook;
+    if (els.btnPrevChapter) els.btnPrevChapter.disabled = disabled;
     if (els.btnPrevPage) els.btnPrevPage.disabled = disabled;
     if (els.btnNextPage) els.btnNextPage.disabled = disabled;
     if (els.btnNextChapter) els.btnNextChapter.disabled = disabled;
@@ -1053,6 +1055,7 @@ async function importFiles(files) {
       dismissedAlertKey = els.alertBanner.dataset.key || "";
       hideBanner();
     });
+    els.btnPrevChapter.addEventListener("click", function () { sendCommand("上一章"); });
     els.btnPrevPage.addEventListener("click", function () { sendCommand("上一页"); });
     els.btnNextPage.addEventListener("click", function () { sendCommand("下一页"); });
     els.btnNextChapter.addEventListener("click", function () { sendCommand("下一章"); });
